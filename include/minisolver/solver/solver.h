@@ -794,7 +794,7 @@ private:
         case SolverStatus::STEP_TOO_SMALL:
             return TerminationReason::LINE_SEARCH_FAILED;
         case SolverStatus::INSUFFICIENT_PROGRESS:
-            return TerminationReason::INSUFFICIENT_PROGRESS;
+            return TerminationReason::GENERIC_INSUFFICIENT_PROGRESS;
         case SolverStatus::LINEAR_SOLVE_FAILED:
             return TerminationReason::LINEAR_SOLVE_FAILED;
         case SolverStatus::RESTORATION_FAILED:

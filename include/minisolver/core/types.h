@@ -37,7 +37,7 @@ enum class TerminationReason {
     NUMERICAL_ERROR = 10,
     POSTSOLVE_INFEASIBLE = 11,
     RESIDUAL_STAGNATION = 12,
-    INSUFFICIENT_PROGRESS = 13
+    GENERIC_INSUFFICIENT_PROGRESS = 13
 };
 
 enum class ApiStatus {
@@ -162,8 +162,8 @@ inline const char* termination_reason_to_string(TerminationReason reason)
         return "POSTSOLVE_INFEASIBLE";
     case TerminationReason::RESIDUAL_STAGNATION:
         return "RESIDUAL_STAGNATION";
-    case TerminationReason::INSUFFICIENT_PROGRESS:
-        return "INSUFFICIENT_PROGRESS";
+    case TerminationReason::GENERIC_INSUFFICIENT_PROGRESS:
+        return "GENERIC_INSUFFICIENT_PROGRESS";
     default:
         return "UNKNOWN";
     }

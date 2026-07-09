@@ -630,7 +630,7 @@ TEST(TerminationTest, GenericInsufficientProgressReasonDoesNotPretendCostStagnat
 
     EXPECT_EQ(status, SolverStatus::INSUFFICIENT_PROGRESS);
     EXPECT_EQ(info.loop_status, SolverStatus::INSUFFICIENT_PROGRESS);
-    EXPECT_EQ(info.termination_reason, TerminationReason::INSUFFICIENT_PROGRESS)
+    EXPECT_EQ(info.termination_reason, TerminationReason::GENERIC_INSUFFICIENT_PROGRESS)
         << "Generic insufficient-progress fallbacks must not be mislabeled as cost "
            "stagnation; concrete stagnation paths should set their own reason.";
 }

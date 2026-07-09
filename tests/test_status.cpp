@@ -264,7 +264,7 @@ TEST(StatusTest, SolverStatusAndTerminationReasonStringsCoverKnownEnums)
         { TerminationReason::NUMERICAL_ERROR, "NUMERICAL_ERROR" },
         { TerminationReason::POSTSOLVE_INFEASIBLE, "POSTSOLVE_INFEASIBLE" },
         { TerminationReason::RESIDUAL_STAGNATION, "RESIDUAL_STAGNATION" },
-        { TerminationReason::INSUFFICIENT_PROGRESS, "INSUFFICIENT_PROGRESS" },
+        { TerminationReason::GENERIC_INSUFFICIENT_PROGRESS, "GENERIC_INSUFFICIENT_PROGRESS" },
     } };
     for (const auto& [reason, name] : reasons) {
         EXPECT_STREQ(termination_reason_to_string(reason), name);
