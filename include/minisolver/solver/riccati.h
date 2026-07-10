@@ -454,11 +454,20 @@ LinearSolveResult cpu_serial_solve(TrajVector& traj, int N, double mu, double re
 
         if (strategy == minisolver::InertiaStrategy::REGULARIZATION && Knot::NU <= 3) {
             // Fast path: small dense Quu inversion. Requires SPD.
-            // Fallback: if Quu is not SPD (indefinite or singular), freeze a minimal set of control
-            // dimensions and solve only in a SPD principal subspace. This is a robustness heuristic
-            // that avoids stalling on extreme regularization for tiny control dimensions.
+            // Fallback: near-semidefinite Quu may freeze a minimal set of singular control
+            // dimensions and solve only in an SPD principal subspace. Genuine negative curvature
+            // must fail this attempt so the outer route can increase regularization.
             bool inv_ok = fast_inverse(kp.R_bar, ws.Quu_inv, config.singular_threshold);
             if (!inv_ok) {
+                ws.Quu_inv = kp.R_bar;
+                for (int i = 0; i < Knot::NU; ++i) {
+                    ws.Quu_inv(i, i) += config.singular_threshold;
+                }
+                ws.spd_solver.compute(ws.Quu_inv);
+                if (!MatOps::is_spd_solver_success(ws.spd_solver)) {
+                    return { false };
+                }
+
                 bool used_freeze_fallback = false;
                 MatOps::setZero(ws.Quu_inv);
 

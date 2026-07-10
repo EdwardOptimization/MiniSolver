@@ -167,7 +167,7 @@ ApiStatus observe_info_at_solve_entry(MiniSolver<FeasibleBudgetModel, 10>& solve
     return ApiStatus::OK;
 }
 
-struct DegradedRiccatiModel {
+struct NearSingularRiccatiModel {
     static const int NX = 1;
     static const int NU = 2;
     static const int NC = 0;
@@ -202,11 +202,31 @@ struct DegradedRiccatiModel {
 
     template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
     {
-        kp.cost = kp.x(0) * kp.x(0);
+        kp.cost = kp.x(0) * kp.x(0) + T(0.5) * kp.u(0) * kp.u(0) - T(0.5e-9) * kp.u(1) * kp.u(1);
         kp.Q(0, 0) = 2.0;
         kp.q(0) = 2.0 * kp.x(0);
         kp.R(0, 0) = 1.0;
-        kp.R(1, 1) = -1000.0;
+        kp.R(1, 1) = -1e-9;
+        kp.r(0) = kp.u(0);
+        kp.r(1) = -1e-9 * kp.u(1);
+    }
+
+    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        compute_cost_gn(kp);
+    }
+};
+
+struct IndefiniteStationaryModel : NearSingularRiccatiModel {
+    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.cost = T(0.5) * kp.u(0) * kp.u(0) - T(0.5) * kp.u(1) * kp.u(1);
+        kp.Q.setZero();
+        kp.q.setZero();
+        kp.R(0, 0) = 1.0;
+        kp.R(1, 1) = -1.0;
+        kp.r(0) = kp.u(0);
+        kp.r(1) = -kp.u(1);
     }
 
     template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
@@ -423,7 +443,7 @@ TEST(StatusTest, SolverInfoReportsDegradedRiccatiStep)
     config.reg_min = 1e-9;
     config.singular_threshold = 1e-4;
 
-    MiniSolver<DegradedRiccatiModel, 10> solver(1, Backend::CPU_SERIAL, config);
+    MiniSolver<NearSingularRiccatiModel, 10> solver(1, Backend::CPU_SERIAL, config);
     solver.set_dt(0.1);
     solver.set_initial_state("x", 1.0);
     (void)solver.solve();
@@ -432,4 +452,26 @@ TEST(StatusTest, SolverInfoReportsDegradedRiccatiStep)
         << "Small-NU Riccati freeze fallback should be visible in SolverInfo";
     EXPECT_GT(solver.get_info().degraded_riccati_freeze_count, 0)
         << "SolverInfo should expose how many Riccati stages used the freeze fallback";
+}
+
+TEST(StatusTest, RegularizationStrategyRejectsStationaryNegativeCurvature)
+{
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.max_iters = 2;
+    config.line_search_type = LineSearchType::NONE;
+    config.inertia_strategy = InertiaStrategy::REGULARIZATION;
+    config.reg_init = 1e-4;
+    config.reg_min = 1e-8;
+    config.reg_scale_up = 100.0;
+    config.linear_solve_max_attempts = 2;
+
+    MiniSolver<IndefiniteStationaryModel, 10> solver(1, Backend::CPU_SERIAL, config);
+    solver.set_dt(0.1);
+    solver.set_initial_state("x", 0.0);
+
+    EXPECT_EQ(solver.solve(), SolverStatus::LINEAR_SOLVE_FAILED);
+    EXPECT_EQ(solver.get_info().loop_status, SolverStatus::LINEAR_SOLVE_FAILED);
+    EXPECT_EQ(solver.get_info().termination_reason, TerminationReason::LINEAR_SOLVE_FAILED);
+    EXPECT_FALSE(solver.get_info().degraded_step);
 }

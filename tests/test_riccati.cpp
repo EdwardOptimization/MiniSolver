@@ -24,7 +24,7 @@ TEST(RiccatiTest, FastInverseRejectsNonSPD)
     }
 }
 
-TEST(RiccatiTest, NonSPDQuuFreezesControlDimsInsteadOfFailing)
+TEST(RiccatiTest, StronglyIndefiniteQuuFailsInsteadOfFreezingNegativeCurvature)
 {
     using Knot = KnotPoint<double, 4, 2, 5, 13>;
     using TrajArray = std::array<Knot, 3>; // N=2
@@ -58,12 +58,67 @@ TEST(RiccatiTest, NonSPDQuuFreezesControlDimsInsteadOfFailing)
     RiccatiSolver<TrajArray, CarModel> solver;
     LinearSolveResult result
         = solver.solve(traj, N, 0.01, 1e-9, InertiaStrategy::REGULARIZATION, config);
-    EXPECT_TRUE(result.ok);
-    EXPECT_TRUE(result.degraded_step)
-        << "Small-NU fallback freezes a control dimension and must be externally visible";
+    EXPECT_FALSE(result.ok);
+    EXPECT_FALSE(result.degraded_step);
+    EXPECT_EQ(result.degraded_riccati_freeze_count, 0);
+}
+
+TEST(RiccatiTest, OffDiagonalIndefiniteQuuFailsInsteadOfFreezingNegativeCurvature)
+{
+    using Knot = KnotPoint<double, 4, 2, 5, 13>;
+    using TrajArray = std::array<Knot, 3>;
+
+    TrajArray traj;
+    const int N = 2;
+    for (int k = 0; k <= N; ++k) {
+        traj[k].set_zero();
+        traj[k].Q.setIdentity();
+        traj[k].R.setIdentity();
+        traj[k].R(0, 1) = 2.0;
+        traj[k].R(1, 0) = 2.0;
+        traj[k].A.setIdentity();
+        traj[k].B.setZero();
+    }
+
+    SolverConfig config;
+    config.reg_min = 1e-9;
+
+    RiccatiSolver<TrajArray, CarModel> solver;
+    const LinearSolveResult result
+        = solver.solve(traj, N, 0.01, 1e-9, InertiaStrategy::REGULARIZATION, config);
+    EXPECT_FALSE(result.ok);
+    EXPECT_FALSE(result.degraded_step);
+}
+
+TEST(RiccatiTest, NearSemidefiniteQuuCanFreezeSingularControlDimension)
+{
+    using Knot = KnotPoint<double, 4, 2, 5, 13>;
+    using TrajArray = std::array<Knot, 3>;
+
+    TrajArray traj;
+    const int N = 2;
+    for (int k = 0; k <= N; ++k) {
+        traj[k].set_zero();
+        traj[k].Q.setIdentity();
+        traj[k].R.setZero();
+        traj[k].R(0, 0) = 1.0;
+        traj[k].R(1, 1) = -1e-9;
+        traj[k].A.setIdentity();
+        traj[k].B.setZero();
+        traj[k].B(0, 0) = 1.0;
+    }
+
+    SolverConfig config;
+    config.reg_min = 1e-9;
+    config.singular_threshold = 1e-4;
+
+    RiccatiSolver<TrajArray, CarModel> solver;
+    const LinearSolveResult result
+        = solver.solve(traj, N, 0.01, 1e-9, InertiaStrategy::REGULARIZATION, config);
+    ASSERT_TRUE(result.ok);
+    EXPECT_TRUE(result.degraded_step);
     EXPECT_EQ(result.degraded_riccati_freeze_count, N);
 
-    // The second control dimension must be frozen (no update) due to non-SPD Quu.
     EXPECT_NEAR(traj[1].d(1), 0.0, 1e-12);
     EXPECT_NEAR(traj[1].K(1, 0), 0.0, 1e-12);
     EXPECT_NEAR(traj[1].K(1, 1), 0.0, 1e-12);
