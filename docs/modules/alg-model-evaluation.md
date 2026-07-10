@@ -15,8 +15,8 @@ Owner layer:
 ## Purpose
 
 Own stage/terminal model evaluation dispatch, optional true/QP/SOC constraint
-packets, objective and row scaling, generated/implicit dynamics dispatch, and
-per-stage soft weight refresh before constraint evaluation.
+packets, per-stage scale estimation, horizon-wide objective normalization, row
+scaling, generated/implicit dynamics dispatch, and soft-weight transformation.
 
 ## Inputs
 
@@ -50,8 +50,9 @@ constraint evaluation, scaling application, and residual helpers.
 
 - Generated model owns symbolic packet content.
 - Model evaluation owns when packets are refreshed.
-- Scaling changes internal residual/cost packets only; user-facing variables
-  remain in model units.
+- Objective scaling uses one factor across the complete horizon. Row and
+  objective scaling transform soft weights consistently; user-facing primal
+  variables remain in model units.
 - NaN/Inf scale reductions must preserve non-finite evidence instead of silently
   neutralizing it.
 

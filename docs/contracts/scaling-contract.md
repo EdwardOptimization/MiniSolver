@@ -47,7 +47,7 @@ Out of scope:
 
 | Output | Meaning | Consumer |
 | --- | --- | --- |
-| `objective_scale` | Active objective scaling factor. | Solver diagnostics and cost packet. |
+| `objective_scale` | Active horizon-wide objective scaling factor. | Solver diagnostics and all cost/soft-penalty packets. |
 | `constraint_row_scale` | Active per-row scale. | Constraint packets and unscaled residuals. |
 | Scaled packets | Internal solver units. | Riccati/termination |
 | `g_unscaled` | Raw true constraint residual. | Diagnostics/postsolve |
@@ -56,7 +56,7 @@ Out of scope:
 
 | State | Owner | Lifetime |
 | --- | --- | --- |
-| `KnotState::objective_scale` | `MOD-CORE-TYPES` | Per knot. |
+| `KnotState::objective_scale` | `MOD-CORE-TYPES` | Stored per knot; identical across the active trajectory. |
 | `KnotState::constraint_row_scale` | `MOD-CORE-TYPES` | Per knot. |
 | `KnotState::g_unscaled` | `MOD-CORE-TYPES` | Per knot. |
 
@@ -64,13 +64,14 @@ Out of scope:
 
 | ID | Requirement | Evidence status |
 | --- | --- | --- |
-| `SCALE-001` | Scaling changes internal packets only; user states, controls, parameters, and reported raw diagnostics remain in model units. | `covered` |
+| `SCALE-001` | Scaling is a primal-equivalent internal transformation: user states, controls, parameters, and the converged primal solution remain in model units and are invariant within solver tolerances. | `covered` |
 | `SCALE-002` | Constraint row scaling uses bounded inverse row norm when active. | `covered` |
-| `SCALE-003` | Objective scaling uses bounded inverse Hessian Gershgorin row-sum when active. | `covered` |
+| `SCALE-003` | Objective scaling uses one bounded inverse Hessian Gershgorin factor for the complete stage-plus-terminal objective; per-knot objective reweighting is forbidden. | `covered` |
 | `SCALE-004` | Problem scaling activates the configured objective and constraint scaling profile. | `covered` |
 | `SCALE-005` | Unscaled residual reporting must transform soft and hard residuals back to raw model units consistently. | `covered` |
 | `SCALE-006` | NaN in scale norm reductions must be preserved. | `covered` |
 | `SCALE-007` | Inf scale norm reductions may clamp to the minimum scale but must not hide later non-finite residuals. | `covered` |
+| `SCALE-008` | Objective and row scaling transform L1/L2 soft penalties consistently so pure L1, pure L2, and mixed rows preserve the raw-model optimum. | `covered` |
 
 ## Failure Semantics
 
@@ -90,15 +91,18 @@ Out of scope:
 
 | Contract ID | Evidence | Status |
 | --- | --- | --- |
-| `SCALE-001` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingScalesConstraintPacketsOnly`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingNormalizesInternalPrimalMetric` | `covered` |
+| `SCALE-001` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesTrajectoryOptimum`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingPreservesPureAndMixedSoftConstraintOptima`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.CombinedScalingPreservesMixedSoftConstraintOptimum` | `covered` |
 | `SCALE-002` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingNormalizesInternalPrimalMetric` | `covered` |
-| `SCALE-003` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.HessianGershgorinScalesObjectivePacketOnly` | `covered` |
+| `SCALE-003` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.HessianGershgorinScalesObjectivePacketOnly`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesTrajectoryOptimum` | `covered` |
 | `SCALE-004` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ProblemScalingActivatesBoundedConstraintAndObjectiveScaling` | `covered` |
 | `SCALE-005` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingNormalizesInternalPrimalMetric`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.L1SoftUnscaledResidualScalesSharedRelaxation`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.L2SoftUnscaledResidualScalesDualRelaxation`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.MixedSoftUnscaledResidualScalesSharedRelaxation` | `covered` |
 | `SCALE-006` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.HessianGershgorinPropagatesNaNObjectiveScale`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingPropagatesNaNRowScale` | `covered` |
 | `SCALE-007` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.HessianGershgorinOverflowUsesMinimumObjectiveScale` | `covered` |
+| `SCALE-008` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingTransformsMixedSoftWeightsToPreserveRawPenalty`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.CombinedScalingTransformsMixedSoftWeightsToPreserveRawPenalty`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingPreservesPureAndMixedSoftConstraintOptima`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.CombinedScalingPreservesMixedSoftConstraintOptimum` | `covered` |
 
 ## Open Gaps
 
 - Replay/benchmark cases for scaled generated models remain useful but are not
   required for the current unit-level scaling contract.
+- Raw-unit stationarity/complementarity reporting and rescaling reused
+  primal-dual guesses when scale factors change remain separate follow-up work.

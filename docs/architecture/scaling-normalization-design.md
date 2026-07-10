@@ -1,6 +1,6 @@
 # Scaling And Normalization Design
 
-Date: 2026-05-03
+Date: 2026-07-10
 
 Status: Stage 0 through Stage 4 implemented; coordinate scaling deferred
 
@@ -12,7 +12,7 @@ Related:
 
 ## Purpose
 
-MiniSolver currently assumes the user's variables, costs, and constraints are
+MiniSolver cannot assume the user's variables, costs, and constraints are
 already close to order one. That is not a safe assumption for real NMPC:
 positions, angles, forces, distances, soft penalties, and obstacle margins can
 easily differ by `1e3` or more. Poor scaling can appear as line-search failure,
@@ -28,19 +28,20 @@ solve-time zero heap allocation.
 
 Local source survey:
 
-- Ipopt exposes `nlp_scaling_method`, with `gradient-based`,
-  `equilibration-based`, and `user-scaling` modes. Its documentation explicitly
-  ties scaling to derivative magnitude and provides lower bounds on scaling
-  factors so unscaled final violations are not hidden.
+- Ipopt uses one objective scaling scalar, optional per-variable factors, and
+  optional per-constraint factors. It distinguishes NLP problem scaling from
+  independent augmented-linear-system scaling and reports the unscaled
+  objective.
 - OSQP computes setup-time problem scaling vectors for primal variables,
   constraints/duals, and the objective. It stores `D/Dinv`, `E/Einv`, and `c`,
   supports `scaled_termination`, and unscales solutions before reporting.
 - Clarabel exposes equilibration controls with min/max scaling bounds and tests
   that those bounds are respected. This is useful for MiniSolver because
   unbounded scale factors are a numerical risk in embedded deployments.
-- acados has a QP-scaling layer with `scaled_qp_in`, `scaled_qp_out`,
-  constraint scaling factors, objective scaling factors, rescaling of QP
-  solutions, and adaptive QP tolerances derived from the active scaling.
+- acados computes one objective factor across every OCP stage, applies it to all
+  cost blocks, and rescales duals after the QP solve. For a constraint row factor
+  `a`, its slacked-QP path transforms linear slack cost by `1/a`, quadratic slack
+  cost by `1/a^2`, and rescales slack/dual outputs.
 
 Common pattern:
 
@@ -49,6 +50,8 @@ Common pattern:
 3. User-facing solution values remain in user units.
 4. Diagnostics must make scaling visible.
 5. Scale factors are bounded.
+6. Scaling is an equivalent transformation; it must not reweight stages or
+   change the raw-model primal optimum.
 
 ## Design Decision
 
@@ -81,7 +84,8 @@ problem_scaling = ProblemScalingMethod::NONE;
 ```
 
 This is deliberate. Scaling changes internal residual units, objective
-curvature magnitude, merit/filter comparisons, and termination interpretation.
+curvature magnitude, merit/filter comparisons, and termination interpretation,
+even though it preserves the raw-model primal optimum.
 Keeping `NONE` as the default preserves compatibility and keeps the reference
 path easy to reason about.
 
@@ -158,14 +162,15 @@ MiniSolver must not blur these quantities:
 | Unscaled objective value | User report |
 | Scaled objective/gradient/Hessian | Internal linear solve when objective scaling is enabled |
 
-The existing `g_true` vs `g_val/C/D` separation is a useful seam, but scaling
-requires a clearer convention:
+The packet convention is:
 
-- `g_true` should remain available for unscaled final reporting.
-- The rows consumed by Riccati and line search may be scaled according to the
-  active scaling plan.
+- `g_unscaled` stores the raw true constraint residual for final reporting.
+- `g_true`, `g_val`, `C`, and `D` are the active internal rows and may be scaled.
 - Diagnostics should expose both scaled and unscaled worst rows so a user can
   tell whether scaling is helping or hiding a modeling problem.
+- One positive scalar multiplies the complete stage-plus-terminal objective.
+  Different objective factors per knot are forbidden because they change the
+  OCP weighting and therefore the primal optimum.
 
 ## Tolerance Semantics
 
@@ -189,6 +194,13 @@ User-facing state, control, parameter values, and `get_stage_cost()` remain
 unscaled. A final report should always inspect both `primal_inf` and
 `unscaled_primal_inf` when scaling is enabled: the former explains solver
 termination, while the latter explains physical feasibility.
+
+The primal-equivalence contract is numerical, not bitwise: scaled and unscaled
+solves must converge to the same `x/u` within the requested solver tolerances.
+Because termination currently uses internal dual and complementarity units,
+status/iteration count may differ. Raw-unit stationarity and complementarity
+reporting are follow-up work and must be completed before making stronger
+physical-unit certification claims.
 
 Current limitation: dynamics defects are not coordinate-scaled. Full
 state/control/parameter scaling is a later stage because it must transform
@@ -252,6 +264,15 @@ Core rules:
 - Candidate and SOC evaluations must reuse the active row scale rather than
   recomputing it independently; otherwise `g`, slack, and dual values drift into
   different units during line search.
+- Structural soft rows preserve their physical penalty. For row factor `a` and
+  global objective factor `c`, generated raw weights are transformed as:
+
+  ```text
+  w1_internal = c * w1_raw / a
+  w2_internal = c * w2_raw / a^2
+  ```
+
+  This rule applies to pure L1, pure L2, and mixed L1+L2 rows.
 - With scaling disabled, current behavior remains unchanged.
 
 Implementation note: Stage 1A scales `g_val`, `g_true`, `C`, and `D` for
@@ -296,22 +317,25 @@ Objective scaling is implemented as:
 config.objective_scaling = ObjectiveScalingMethod::HESSIAN_GERSHGORIN;
 ```
 
-The kernel computes a Gershgorin upper bound for the local objective Hessian
-packet:
+The kernel first computes a Gershgorin upper bound for each local objective
+Hessian packet:
 
 ```text
 H = [ Q  H^T ]
     [ H   R  ]
 
 row_bound = max_i sum_j abs(H_ij)
-objective_scale = clamp(1 / max(1, row_bound),
-                        objective_scale_min,
-                        objective_scale_max)
+local_scale[k] = clamp(1 / max(1, row_bound[k]),
+                       objective_scale_min,
+                       objective_scale_max)
+objective_scale = min_k local_scale[k]
 ```
 
-It then scales `cost`, `q`, `r`, `Q`, `R`, and `H` by that scalar before the
-linear solver and globalization consume them. `cost_unscaled` keeps the raw
-objective value, and `get_stage_cost()` continues to report user-unit cost.
+It applies that one horizon-wide scalar to every stage and terminal `cost`, `q`,
+`r`, `Q`, `R`, and `H` packet before the linear solver and globalization consume
+them. Line search, SOC, restoration, and postsolve reuse the active trajectory
+factor. `cost_unscaled` keeps the raw objective value, and `get_stage_cost()`
+continues to report user-unit cost.
 
 This is intentionally a scalar objective scaling, not residual-level
 least-squares weighting. Least-squares residual weighting still belongs in
@@ -339,40 +363,17 @@ change `dx/du`, dynamics defects, Riccati feedback gains, SOC corrections,
 restoration, warm-start deltas, and unscaled diagnostics in one patch. That is
 too much semantic surface without a dedicated benchmark proving the need.
 
-Manual benchmark evidence from 2026-05-03:
+The 2026-05-03 benchmark previously recorded here used per-knot objective
+factors. That implementation changed relative stage/terminal weights, so its
+iteration and timing improvements are invalid as evidence and have been
+withdrawn. Performance claims require a fresh replay after the horizon-wide
+equivalence fix, with raw objective, `x/u`, feasibility, status, and timing all
+reported.
 
-```text
-cmake -S . -B .build
-cmake --build .build --target scaling_bench -j2
-./.build/scaling_bench 50 5
-
-Eigen backend, CarModel obstacle, N=50:
-NONE                  success 100%, 1.605 ms, 87 iters, primal 1.78e-15, raw 1.78e-15, dual 6.81e-04
-ROW_INF_NORM          success 100%, 1.656 ms, 87 iters, primal 8.88e-16, raw 1.78e-15, dual 1.23e-03
-HESSIAN_GERSHGORIN    success 100%, 0.507 ms, 24 iters, primal 1.78e-15, raw 1.78e-15, dual 7.27e-05
-RUIZ_EQUILIBRATION    success 100%, 0.527 ms, 24 iters, primal 8.88e-16, raw 1.78e-15, dual 7.27e-05
-
-cmake -S . -B .build_custom -DUSE_EIGEN=OFF -DUSE_CUSTOM_MATRIX=ON
-cmake --build .build_custom --target scaling_bench -j2
-./.build_custom/scaling_bench 50 5
-
-Custom MiniMatrix backend, same case:
-NONE                  success 100%, 1.915 ms, 87 iters, primal 1.78e-15, raw 1.78e-15, dual 1.22e-03
-ROW_INF_NORM          success 100%, 1.943 ms, 87 iters, primal 8.88e-16, raw 1.78e-15, dual 6.78e-04
-HESSIAN_GERSHGORIN    success 100%, 0.591 ms, 24 iters, primal 8.88e-16, raw 8.88e-16, dual 7.27e-05
-RUIZ_EQUILIBRATION    success 100%, 0.610 ms, 24 iters, primal 8.88e-16, raw 1.78e-15, dual 7.27e-05
-```
-
-Conclusion from this benchmark:
-
-- Objective scaling is the dominant improvement in this mixed-weight CarModel
-  case.
-- Row scaling is neutral on this particular case because the constraint rows are
-  already similarly scaled.
-- `RUIZ_EQUILIBRATION` matches the objective-scaling iteration improvement while
-  also enabling row scaling for badly scaled constraints.
-- The default remains `NONE` until ordinary and pathological benchmark coverage
-  is broader; `RUIZ_EQUILIBRATION` is the recommended robust opt-in.
+`RUIZ_EQUILIBRATION` remains an existing enum name for the composed bounded-row
+plus global-objective profile. It is not full Ruiz coordinate equilibration;
+renaming it is API cleanup, while implementing true coordinate equilibration is
+a separate algorithm project.
 
 ## Stage 5: State, Control, And Parameter Coordinate Scaling
 
@@ -400,8 +401,8 @@ Implemented objective scaling kernel:
 
 ```text
 HESSIAN_GERSHGORIN:
-    max_abs_eig = Gershgorin upper bound of stage Hessian blocks
-    obj_scale = min(1.0, max_allowed_eig / max_abs_eig)
+    max_abs_eig = max Gershgorin upper bound across all stage Hessian blocks
+    obj_scale = clamp(1 / max(1, max_abs_eig), scale_min, scale_max)
 ```
 
 Implemented conservative problem-level profile:
