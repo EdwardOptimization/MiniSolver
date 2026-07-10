@@ -4,6 +4,7 @@
  */
 
 #include "minisolver/solver/solver.h"
+#include "solver_internal_access.h"
 #include <array>
 #include <cmath>
 #include <gtest/gtest.h>
@@ -256,6 +257,15 @@ struct ObjectiveScalingActiveConstraintModel {
     template <typename T> static void compute_terminal_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
     {
         compute_terminal_cost_gn(kp);
+    }
+};
+
+struct CombinedScalingActiveConstraintModel : ObjectiveScalingActiveConstraintModel {
+    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.g_val(0) = T(10.0) * kp.u(0);
+        kp.C.setZero();
+        kp.D(0, 0) = T(10.0);
     }
 };
 
@@ -1101,6 +1111,190 @@ TEST(ScalingRegressionTest, ObjectiveScalingPreservesActiveConstraintCentralPath
         EXPECT_NEAR(scaled.terminal_state, unscaled.terminal_state, 2e-6);
         EXPECT_NEAR(scaled.reported_mu, unscaled.reported_mu, 1e-12);
     }
+}
+
+TEST(ScalingRegressionTest, WarmStartRescalesPrimalDualStateWhenObjectiveScaleChanges)
+{
+    using Model = ObjectiveScalingActiveConstraintModel;
+    using Solver = MiniSolver<Model, 2>;
+    using Access = minisolver::test::SolverInternalAccess<Model, 2>;
+
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.objective_scaling = ObjectiveScalingMethod::HESSIAN_GERSHGORIN;
+    config.objective_scale_max = 1.0;
+    config.initialization = InitializationMode::REUSE_PRIMAL_DUAL;
+    config.warm_start_barrier = WarmStartBarrierMode::REUSE_PREVIOUS_MU;
+    config.max_iters = 80;
+    config.mu_init = 1e-2;
+    config.mu_final = 1e-6;
+    config.tol_con = 1e-9;
+    config.tol_dual = 1e-9;
+    config.tol_mu = 2e-6;
+
+    Solver solver(1, Backend::CPU_SERIAL, config);
+    ASSERT_EQ(solver.set_initial_state("x", 0.0), ApiStatus::OK);
+    ASSERT_EQ(solver.set_state_guess(1, 0, 0.0), ApiStatus::OK);
+    ASSERT_EQ(solver.set_control_guess(0, 0, -0.1), ApiStatus::OK);
+    ASSERT_EQ(solver.solve(), SolverStatus::OPTIMAL);
+
+    const auto& first_traj = Access::get_trajectory(solver);
+    const double first_scale = first_traj[0].objective_scale;
+    const double first_s = first_traj[0].s(0);
+    const double first_lam = first_traj[0].lam(0);
+    const double first_mu = solver.get_info().mu;
+    ASSERT_NEAR(first_scale, 1.0, 1e-12);
+
+    config.objective_scale_max = 0.01;
+    config.max_iters = 0;
+    ASSERT_EQ(solver.set_config(config), ApiStatus::OK);
+    const SolverStatus second_status = solver.solve();
+    EXPECT_TRUE(second_status == SolverStatus::OPTIMAL || second_status == SolverStatus::FEASIBLE)
+        << status_to_string(second_status);
+
+    const auto& second_traj = Access::get_trajectory(solver);
+    ASSERT_NEAR(second_traj[0].objective_scale, 0.01, 1e-12);
+    EXPECT_NEAR(second_traj[0].s(0), first_s, 1e-12);
+    EXPECT_NEAR(second_traj[0].lam(0), 0.01 * first_lam, 1e-10);
+    EXPECT_NEAR(solver.get_info().mu, first_mu, 1e-12);
+}
+
+TEST(ScalingRegressionTest, WarmStartRescalesPrimalDualStateWhenCombinedScalingChanges)
+{
+    using Model = CombinedScalingActiveConstraintModel;
+    using Solver = MiniSolver<Model, 2>;
+    using Access = minisolver::test::SolverInternalAccess<Model, 2>;
+
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.objective_scaling = ObjectiveScalingMethod::HESSIAN_GERSHGORIN;
+    config.objective_scale_max = 1.0;
+    config.constraint_scaling = ConstraintScalingMethod::ROW_INF_NORM;
+    config.constraint_row_scale_min = 1e-4;
+    config.constraint_row_scale_max = 1.0;
+    config.initialization = InitializationMode::REUSE_PRIMAL_DUAL;
+    config.warm_start_barrier = WarmStartBarrierMode::REUSE_PREVIOUS_MU;
+    config.max_iters = 80;
+    config.mu_init = 1e-2;
+    config.mu_final = 1e-6;
+    config.tol_con = 1e-9;
+    config.tol_dual = 1e-9;
+    config.tol_mu = 2e-6;
+
+    Solver solver(1, Backend::CPU_SERIAL, config);
+    ASSERT_EQ(solver.set_initial_state("x", 0.0), ApiStatus::OK);
+    ASSERT_EQ(solver.set_state_guess(1, 0, 0.0), ApiStatus::OK);
+    ASSERT_EQ(solver.set_control_guess(0, 0, -0.1), ApiStatus::OK);
+    ASSERT_EQ(solver.solve(), SolverStatus::OPTIMAL);
+
+    const auto& first_traj = Access::get_trajectory(solver);
+    const double first_s = first_traj[0].s(0);
+    const double first_lam = first_traj[0].lam(0);
+    const double first_mu = solver.get_info().mu;
+    double first_control = 0.0;
+    ASSERT_EQ(solver.get_control(0, 0, first_control), ApiStatus::OK);
+    ASSERT_NEAR(first_traj[0].objective_scale, 1.0, 1e-12);
+    ASSERT_NEAR(first_traj[0].constraint_row_scale(0), 0.1, 1e-12);
+
+    config.objective_scale_max = 0.01;
+    config.constraint_row_scale_min = 0.5;
+    config.constraint_row_scale_max = 0.5;
+    config.max_iters = 0;
+    ASSERT_EQ(solver.set_config(config), ApiStatus::OK);
+    const SolverStatus second_status = solver.solve();
+    EXPECT_TRUE(second_status == SolverStatus::OPTIMAL || second_status == SolverStatus::FEASIBLE)
+        << status_to_string(second_status);
+
+    const auto& second_traj = Access::get_trajectory(solver);
+    double second_control = 0.0;
+    ASSERT_EQ(solver.get_control(0, 0, second_control), ApiStatus::OK);
+    ASSERT_NEAR(second_traj[0].objective_scale, 0.01, 1e-12);
+    ASSERT_NEAR(second_traj[0].constraint_row_scale(0), 0.5, 1e-12);
+    EXPECT_NEAR(second_traj[0].s(0), 5.0 * first_s, 1e-10);
+    EXPECT_NEAR(second_traj[0].lam(0), 0.002 * first_lam, 1e-10);
+    EXPECT_NEAR(solver.get_info().mu, first_mu, 1e-12);
+    EXPECT_NEAR(second_control, first_control, 1e-12);
+
+    const double second_s = second_traj[0].s(0);
+    const double second_lam = second_traj[0].lam(0);
+    config.objective_scaling = ObjectiveScalingMethod::NONE;
+    config.constraint_scaling = ConstraintScalingMethod::NONE;
+    ASSERT_EQ(solver.set_config(config), ApiStatus::OK);
+    const SolverStatus third_status = solver.solve();
+    EXPECT_TRUE(third_status == SolverStatus::OPTIMAL || third_status == SolverStatus::FEASIBLE)
+        << status_to_string(third_status);
+
+    const auto& third_traj = Access::get_trajectory(solver);
+    ASSERT_NEAR(third_traj[0].objective_scale, 1.0, 1e-12);
+    ASSERT_NEAR(third_traj[0].constraint_row_scale(0), 1.0, 1e-12);
+    EXPECT_NEAR(third_traj[0].s(0), 2.0 * second_s, 1e-10);
+    EXPECT_NEAR(third_traj[0].lam(0), 50.0 * second_lam, 1e-10);
+    EXPECT_NEAR(solver.get_info().mu, first_mu, 1e-12);
+}
+
+TEST(ScalingRegressionTest, WarmStartRescalesMixedSoftStateWhenCombinedScalingChanges)
+{
+    using Model = SoftScalingEquivalenceModel<true, true>;
+    using Solver = MiniSolver<Model, 2>;
+    using Access = minisolver::test::SolverInternalAccess<Model, 2>;
+
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.objective_scaling = ObjectiveScalingMethod::HESSIAN_GERSHGORIN;
+    config.objective_scale_max = 1.0;
+    config.constraint_scaling = ConstraintScalingMethod::ROW_INF_NORM;
+    config.constraint_row_scale_min = 1e-4;
+    config.constraint_row_scale_max = 1.0;
+    config.initialization = InitializationMode::REUSE_PRIMAL_DUAL;
+    config.warm_start_barrier = WarmStartBarrierMode::REUSE_PREVIOUS_MU;
+    config.max_iters = 80;
+    config.mu_init = 1e-2;
+    config.mu_final = 1e-8;
+    config.tol_con = 1e-8;
+    config.tol_dual = 1e-8;
+    config.tol_mu = 1e-7;
+
+    Solver solver(1, Backend::CPU_SERIAL, config);
+    ASSERT_EQ(solver.set_initial_state("x", 0.0), ApiStatus::OK);
+    ASSERT_EQ(solver.set_state_guess(1, 0, 0.0), ApiStatus::OK);
+    ASSERT_EQ(solver.set_control_guess(0, 0, 0.0), ApiStatus::OK);
+    const SolverStatus first_status = solver.solve();
+    ASSERT_TRUE(first_status == SolverStatus::OPTIMAL || first_status == SolverStatus::FEASIBLE)
+        << status_to_string(first_status);
+
+    const auto& first_traj = Access::get_trajectory(solver);
+    const double first_s = first_traj[0].s(0);
+    const double first_soft_s = first_traj[0].soft_s(0);
+    const double first_lam = first_traj[0].lam(0);
+    const double first_l1_weight = first_traj[0].l1_weight(0);
+    const double first_l2_weight = first_traj[0].l2_weight(0);
+    const double first_mu = solver.get_info().mu;
+    double first_control = 0.0;
+    ASSERT_EQ(solver.get_control(0, 0, first_control), ApiStatus::OK);
+    ASSERT_NEAR(first_traj[0].objective_scale, 1.0, 1e-12);
+    ASSERT_NEAR(first_traj[0].constraint_row_scale(0), 0.1, 1e-12);
+
+    config.objective_scale_max = 0.01;
+    config.constraint_row_scale_min = 0.5;
+    config.constraint_row_scale_max = 0.5;
+    config.max_iters = 0;
+    ASSERT_EQ(solver.set_config(config), ApiStatus::OK);
+    const SolverStatus second_status = solver.solve();
+    EXPECT_TRUE(second_status == SolverStatus::OPTIMAL || second_status == SolverStatus::FEASIBLE)
+        << status_to_string(second_status);
+
+    const auto& second_traj = Access::get_trajectory(solver);
+    double second_control = 0.0;
+    ASSERT_EQ(solver.get_control(0, 0, second_control), ApiStatus::OK);
+    ASSERT_NEAR(second_traj[0].objective_scale, 0.01, 1e-12);
+    ASSERT_NEAR(second_traj[0].constraint_row_scale(0), 0.5, 1e-12);
+    EXPECT_NEAR(second_traj[0].s(0), 5.0 * first_s, 1e-9);
+    EXPECT_NEAR(second_traj[0].soft_s(0), 5.0 * first_soft_s, 1e-9);
+    EXPECT_NEAR(second_traj[0].lam(0), 0.002 * first_lam, 1e-9);
+    EXPECT_NEAR(second_traj[0].l1_weight(0), 0.002 * first_l1_weight, 1e-12);
+    EXPECT_NEAR(second_traj[0].l2_weight(0), 0.0004 * first_l2_weight, 1e-12);
+    EXPECT_NEAR(solver.get_info().mu, first_mu, 1e-12);
+    EXPECT_NEAR(second_control, first_control, 1e-12);
 }
 
 TEST(ScalingRegressionTest, AutomaticScalingRejectsInvalidScaleBounds)

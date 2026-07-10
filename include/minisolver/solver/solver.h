@@ -241,6 +241,12 @@ public:
         if (validation != ApiStatus::OK) {
             return validation;
         }
+        const bool previous_scaling_active = detail::objective_scaling_active(config)
+            || detail::constraint_row_scaling_active(config);
+        const bool next_scaling_active = detail::objective_scaling_active(candidate)
+            || detail::constraint_row_scaling_active(candidate);
+        scaling_transition_pending_
+            = scaling_transition_pending_ || (previous_scaling_active && !next_scaling_active);
         config = candidate;
         if (config.max_iters > 0 && static_cast<int>(alpha_log_.capacity()) < config.max_iters) {
             alpha_log_.reserve(static_cast<size_t>(config.max_iters));
@@ -774,6 +780,12 @@ private:
         if (validation != ApiStatus::OK) {
             return validation;
         }
+        const bool previous_scaling_active = detail::objective_scaling_active(config)
+            || detail::constraint_row_scaling_active(config);
+        const bool next_scaling_active = detail::objective_scaling_active(restored_config)
+            || detail::constraint_row_scaling_active(restored_config);
+        scaling_transition_pending_
+            = scaling_transition_pending_ || (previous_scaling_active && !next_scaling_active);
         config = restored_config;
         if (config.max_iters > 0 && static_cast<int>(alpha_log_.capacity()) < config.max_iters) {
             alpha_log_.reserve(static_cast<size_t>(config.max_iters));
@@ -2259,14 +2271,39 @@ private:
         }
     }
 
+    void rescale_primal_dual_for_new_scaling_(const TrajArray& previous)
+    {
+        auto& traj = trajectory.active();
+        const double previous_objective_scale = previous[0].objective_scale;
+        const double current_objective_scale = traj[0].objective_scale;
+        context_.solve.mu *= current_objective_scale / previous_objective_scale;
+
+        for (int k = 0; k <= N; ++k) {
+            for (int i = 0; i < NC; ++i) {
+                const double previous_row_scale = previous[k].constraint_row_scale(i);
+                const double current_row_scale = traj[k].constraint_row_scale(i);
+                const double primal_scale = current_row_scale / previous_row_scale;
+                const double dual_scale = (current_objective_scale * previous_row_scale)
+                    / (previous_objective_scale * current_row_scale);
+                traj[k].s(i) = previous[k].s(i) * primal_scale;
+                traj[k].soft_s(i) = previous[k].soft_s(i) * primal_scale;
+                traj[k].lam(i) = previous[k].lam(i) * dual_scale;
+            }
+        }
+    }
+
     void evaluate_presolve_model_()
     {
+        trajectory.prepare_candidate();
+        const auto& previous = trajectory.candidate();
         auto& traj = trajectory.active();
         for (int k = 0; k <= N; ++k) {
             double current_dt = (k < N) ? dt_traj[k] : 0.0;
             detail::evaluate_model_stage<Model>(traj[k], config, current_dt, k == N, true);
         }
         detail::normalize_trajectory_objective_scaling<Model>(traj, N, config);
+        rescale_primal_dual_for_new_scaling_(previous);
+        scaling_transition_pending_ = false;
     }
 
     void initialize_primal_dual_from_model_(bool model_is_current)
@@ -2285,7 +2322,8 @@ private:
 
     void presolve()
     {
-        const bool model_is_current = detail::objective_scaling_active(config);
+        const bool model_is_current = detail::objective_scaling_active(config)
+            || detail::constraint_row_scaling_active(config) || scaling_transition_pending_;
         if (model_is_current) {
             evaluate_presolve_model_();
         } else {
@@ -2729,6 +2767,7 @@ private:
     void* model_update_callback_user_ = nullptr;
     bool callback_active_ = false;
     bool callback_contract_violated_ = false;
+    bool scaling_transition_pending_ = false;
 
     SolverContext context_;
 
