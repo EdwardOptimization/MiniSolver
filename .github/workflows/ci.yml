@@ -116,3 +116,36 @@ jobs:
           cmake --build . --config ${{ matrix.build_type }} --target benchmark_suite -- -j"$(nproc)"
           ./benchmark_suite --smoke --csv benchmark-smoke.csv
           python3 -c 'import sys; sys.path.insert(0, "../tools/benchmark_suite"); from check_realtime_report import read_report; report = read_report("benchmark-smoke.csv"); assert len(report["cases"]) == 9'
+
+  embedded-host:
+    name: Host Embedded Profile
+    needs: style-check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.x
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install Build Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ make
+
+      - name: Configure Embedded Profile
+        run: |
+          cmake -S . -B build-embedded \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMINISOLVER_EMBEDDED_PROFILE=ON \
+            -DMINISOLVER_BUILD_TESTS=ON \
+            -DMINISOLVER_BUILD_EXAMPLES=OFF \
+            -DMINISOLVER_BUILD_TOOLS=OFF \
+            -DMINISOLVER_FETCH_DEPS=OFF
+
+      - name: Build And Test Embedded Profile
+        run: |
+          cmake --build build-embedded -- -j"$(nproc)"
+          ctest --test-dir build-embedded --output-on-failure
