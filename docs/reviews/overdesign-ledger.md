@@ -51,6 +51,7 @@ was renamed to `linear_solve_max_attempts`, requires `>= 1`, and documents that
 `1` means exactly one attempt with no retry.
 
 Evidence: `445cb0c fix: tighten snapshot and linear solve config contracts`.
+
 ### OD-003: Mandatory Handwritten Model Fingerprint
 
 Proposal: Require every handwritten model to define
@@ -184,3 +185,25 @@ write files that `load_case()` would reject for invalid status or runtime
 metadata. Corrupt-file tests should patch valid binary snapshots directly.
 
 Evidence: `445cb0c fix: tighten snapshot and linear solve config contracts`.
+
+### OD-011: Full Augmented-KKT LDLT For Riccati Inertia
+
+Proposal: Replace or augment the structured Riccati solve with a full
+augmented-KKT LDLT solely to count positive and negative eigenvalues.
+
+Category: algorithm-convention
+
+Decision: modify
+
+Reason: MiniSolver eliminates dynamics and inequality barrier blocks before the
+stage-wise Riccati solve. The relevant square-root Riccati invariant is SPD of
+the reduced control Hessian `Q_uu`, not direct inspection of full-space LDLT
+pivots. A focused reproducer did expose a real issue: the small-control fallback
+accepted indefinite `Q_uu` by freezing negative-curvature directions. The fix
+keeps the structured path and restricts freeze recovery to near-semidefinite
+blocks. A full KKT backend remains appropriate only as a future reference
+oracle or when a reproduced failure cannot be diagnosed through reduced
+Hessian checks.
+
+Evidence: `31473d5 fix: reject negative curvature in Riccati fallback`,
+`RIC-009`, and the corresponding Riccati/status regressions.

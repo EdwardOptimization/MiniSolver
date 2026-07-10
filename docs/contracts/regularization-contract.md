@@ -86,11 +86,11 @@ Out of scope:
 | Contract ID | Evidence | Status |
 | --- | --- | --- |
 | `REG-001` | `tests/test_termination.cpp::TerminationTest.LinearSolveRetriesEscalateRegularizationWithinBounds` | `covered` |
-| `REG-002` | `tests/test_termination.cpp::TerminationTest.LinearSolveRetriesEscalateRegularizationWithinBounds` | `covered` |
+| `REG-002` | `tests/test_termination.cpp::TerminationTest.LinearSolveRetriesEscalateRegularizationWithinBounds`, `tests/test_riccati.cpp::RiccatiTest.StronglyIndefiniteQuuFailsInsteadOfFreezingNegativeCurvature`, `tests/test_riccati.cpp::RiccatiTest.OffDiagonalIndefiniteQuuFailsInsteadOfFreezingNegativeCurvature` | `covered` |
 | `REG-003` | `tests/test_termination.cpp::TerminationTest.SuccessfulLinearSolveDecaysRegularizationWhenAlphaIsHealthy` | `covered` |
-| `REG-004` | `tests/test_termination.cpp::TerminationTest.RtiFixedIterationDoesNotMaskLinearSolveFailure` | `covered` |
+| `REG-004` | `tests/test_termination.cpp::TerminationTest.RtiFixedIterationDoesNotMaskLinearSolveFailure`, `tests/test_status.cpp::StatusTest.RegularizationStrategyRejectsStationaryNegativeCurvature` | `covered` |
 | `REG-005` | `tests/test_config_regressions.cpp::ConfigRegressionTest.DefaultWarmStartResetsBarrierAndRegularization`, `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartRegularizationModesAreExplicit` | `covered` |
-| `REG-006` | `tests/test_status.cpp::StatusTest.SolverInfoReportsDegradedRiccatiStep`, `tests/test_riccati.cpp::RiccatiTest.NonSPDQuuFreezesControlDimsInsteadOfFailing` | `covered` |
+| `REG-006` | `tests/test_status.cpp::StatusTest.SolverInfoReportsDegradedRiccatiStep`, `tests/test_riccati.cpp::RiccatiTest.NearSemidefiniteQuuCanFreezeSingularControlDimension` | `covered` |
 
 ## Open Gaps
 

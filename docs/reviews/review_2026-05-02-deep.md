@@ -579,6 +579,16 @@ If actual inertia differs (`n_negative` too small ⇒ saddle), the regularizatio
 
 Implementation cost: requires LDLT (with diagonal pivoting) to read off positive/negative eigenvalue counts, replacing or augmenting the current LLT-based path. Significant work. Any case-level explanation belongs to MiniSolver-Bench evidence, not this repository.
 
+**Current disposition (2026-07-10):** superseded by the focused reproducer and
+fix in `31473d5`. The full augmented-KKT LDLT proposal conflated a full-space
+NLP factorization with MiniSolver's dynamics-condensed Riccati route. The real
+bug was that the small-`NU` degraded fallback treated genuinely indefinite
+reduced `Q_uu` blocks as singular and froze their negative-curvature dimensions.
+That fallback is now restricted to near-semidefinite blocks; genuine negative
+curvature fails the attempt and enters the existing regularization retry path.
+`OPTIMAL` remains a first-order KKT-quality status, not a second-order or global
+optimality certificate.
+
 #### N-THEORY-5 (P0) — Restoration silently skips quadratic feasibility penalty under Mehrotra
 
 [`solver.h`](../../include/minisolver/solver/solver.h) lines 1317-1339:
@@ -756,7 +766,7 @@ If this fix ledger is worked, the suggested order (maximizing per-step risk redu
 9. **N-EMBED-1 (embedded profile + ARM CI)** — large but well-scoped; treats README as a contract.
 10. **N-MOD-2 (scaling)** — already prioritized P0 in capability adoption plan; this review just confirms urgency.
 11. **N-THEORY-1 + N-THEORY-2 + N-THEORY-3 + N-THEORY-6** (filter theory + Mehrotra split + analytic merit dphi) — bundle as one filter/merit theory pass.
-12. **N-THEORY-4 (inertia detection)** — largest and most uncertain; defer until benchmark evidence demands it.
+12. **N-THEORY-4 (inertia detection)** — superseded by the reduced-Hessian negative-curvature fix in `31473d5`; full augmented-KKT LDLT remains evidence-gated.
 
 Items not on this path (N-PREC-1 float/mixed precision, N-API-2 solver profiles, N-MOD-1 unit checks) are deferred-design candidates.
 

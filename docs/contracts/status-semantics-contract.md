@@ -30,6 +30,7 @@ Out of scope:
 
 - Exact tolerances for convergence.
 - Public API naming changes.
+- Second-order sufficient-condition and global-optimality certificates.
 
 ## Inputs
 
@@ -64,6 +65,10 @@ Out of scope:
 | `STATUS-005` | `termination_reason` must distinguish convergence, primal-feasible shortcut, fixed iteration, stagnation, numerical error, and postsolve infeasibility. | `covered` |
 | `STATUS-006` | Status and reason string conversion must be total over known enum values and return `"UNKNOWN"` otherwise. | `covered` |
 | `STATUS-007` | `SolverInfo` residual fields report the final residual snapshot, not stale loop metrics. | `covered` |
+
+`OPTIMAL` is a strict first-order KKT-quality status in this contract. It does
+not claim that the final iterate satisfies a second-order sufficient condition,
+nor that a nonconvex NLP solution is globally optimal.
 
 ## Failure Semantics
 
