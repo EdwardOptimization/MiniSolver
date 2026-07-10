@@ -101,8 +101,8 @@ on the actual deployment target or a documented equivalent.
 
 ## Implementation Sequence
 
-1. Make the existing benchmark suite return nonzero on invalid/failing required
-   cases and add a short CI smoke mode.
+1. Done: make the existing benchmark suite return nonzero on invalid/failing
+   required cases and add a short CI smoke mode.
 2. Emit stable CSV records with quantiles, status counts, residuals, iterations,
    and build identity.
 3. Add a standard-library-only paired-report checker and target-manifest schema.
@@ -115,8 +115,10 @@ on the actual deployment target or a documented equivalent.
 
 - Full Eigen and MiniMatrix tests plus `test_memory` already satisfy most of
   `RT-G0`.
-- The current CI benchmark step is not yet effective because it does not build
-  the `EXCLUDE_FROM_ALL` target explicitly.
-- The current benchmark table reports an average only and exits successfully
-  even when a required profile fails; it is not yet `RT-G1` evidence.
+- CI now explicitly builds the `EXCLUDE_FROM_ALL` benchmark target and runs
+  `benchmark_suite --smoke` on both Release matrix backends. Required profiles
+  must have valid status semantics and finite timing/quality metrics.
+- The current benchmark table reports an average and success rate but does not
+  yet emit stable quantiles or build identity; it is `RT-G0`, not `RT-G1`
+  evidence.
 - No target manifest or hard-realtime qualification artifact exists yet.

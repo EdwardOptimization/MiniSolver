@@ -101,6 +101,9 @@ ctest --test-dir .build --output-on-failure
 
 cmake --build .build_custom -j$(nproc)
 ctest --test-dir .build_custom --output-on-failure
+
+cmake --build .build --target benchmark_suite -j$(nproc)
+./.build/benchmark_suite --smoke
 ```
 
 Focused development may run a narrower target first, but full Eigen and

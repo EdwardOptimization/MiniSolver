@@ -12,6 +12,20 @@ cross-solver benchmark suite.
 * `benchmark_suite/BENCHMARK_GUIDE.md`: solver archetype and configuration
   selection guide for the benchmark suite.
 
+The benchmark executable has two evidence modes:
+
+```bash
+cmake --build build --target benchmark_suite -j$(nproc)
+./build/benchmark_suite --smoke
+./build/benchmark_suite --runs 100 --warmup 10
+```
+
+`--smoke` is the portable CI gate. It returns nonzero if a required profile has
+invalid status semantics or non-finite timing/quality metrics. Full timing runs
+are observations until they are paired with the pinned-host and target evidence
+defined in
+[`docs/testing/realtime-qualification-plan.md`](../docs/testing/realtime-qualification-plan.md).
+
 ## Microbenchmarks
 
 * `matrix_kernel_bench/`: fixed-size matrix kernel benchmark.
