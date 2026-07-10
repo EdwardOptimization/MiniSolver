@@ -3,8 +3,10 @@
  * @brief Evidence cases for future scaling / normalization work.
  */
 
+#include "../examples/01_car_tutorial/generated/car_model.h"
 #include "minisolver/solver/solver.h"
 #include "solver_internal_access.h"
+#include "test_reference_config.h"
 #include <array>
 #include <cmath>
 #include <gtest/gtest.h>
@@ -798,6 +800,102 @@ ObjectiveScalingSolution solve_active_constraint_objective_scaling(
     return solution;
 }
 
+ObjectiveScalingSolution solve_hard_row_scaling_equivalence(ConstraintScalingMethod scaling)
+{
+    SolverConfig config = minisolver::test::make_reference_solver_config();
+    config.constraint_scaling = scaling;
+    config.max_iters = 80;
+    config.mu_init = 1e-2;
+    config.mu_final = 1e-7;
+    config.tol_con = 1e-9;
+    config.tol_dual = 1e-9;
+    config.tol_mu = 2e-7;
+
+    MiniSolver<CombinedScalingActiveConstraintModel, 2> solver(1, Backend::CPU_SERIAL, config);
+    EXPECT_EQ(solver.set_initial_state("x", 0.0), ApiStatus::OK);
+    EXPECT_EQ(solver.set_state_guess(1, 0, 0.0), ApiStatus::OK);
+    EXPECT_EQ(solver.set_control_guess(0, 0, -0.1), ApiStatus::OK);
+
+    ObjectiveScalingSolution solution;
+    solution.status = solver.solve();
+    EXPECT_EQ(solution.status, SolverStatus::OPTIMAL) << status_to_string(solution.status);
+    EXPECT_EQ(solver.get_control(0, 0, solution.control), ApiStatus::OK);
+    EXPECT_EQ(solver.get_state(1, 0, solution.terminal_state), ApiStatus::OK);
+    solution.reported_mu = solver.get_info().mu;
+    return solution;
+}
+
+constexpr int GENERATED_SCALING_HORIZON = 8;
+
+struct GeneratedScalingSolution {
+    SolverStatus status = SolverStatus::UNSOLVED;
+    SolverInfo info;
+    std::array<std::array<double, CarModel::NX>, GENERATED_SCALING_HORIZON + 1> states {};
+    std::array<std::array<double, CarModel::NU>, GENERATED_SCALING_HORIZON> controls {};
+    double total_cost = 0.0;
+};
+
+GeneratedScalingSolution solve_generated_scaling_equivalence(bool enable_scaling)
+{
+    SolverConfig config = minisolver::test::make_reference_solver_config();
+    config.max_iters = 200;
+    config.tol_con = 1e-7;
+    config.tol_dual = 1e-7;
+    config.tol_mu = 1e-7;
+    config.mu_final = 1e-8;
+    if (enable_scaling) {
+        config.constraint_scaling = ConstraintScalingMethod::ROW_INF_NORM;
+        config.objective_scaling = ObjectiveScalingMethod::HESSIAN_GERSHGORIN;
+    }
+
+    MiniSolver<CarModel, GENERATED_SCALING_HORIZON> solver(
+        GENERATED_SCALING_HORIZON, Backend::CPU_SERIAL, config);
+    EXPECT_EQ(solver.set_dt(0.1), ApiStatus::OK);
+
+    for (int k = 0; k <= GENERATED_SCALING_HORIZON; ++k) {
+        const double time = 0.1 * static_cast<double>(k);
+        EXPECT_EQ(solver.set_parameter(k, "v_ref", 2.0), ApiStatus::OK);
+        EXPECT_EQ(solver.set_parameter(k, "x_ref", 2.0 * time), ApiStatus::OK);
+        EXPECT_EQ(solver.set_parameter(k, "y_ref", 0.0), ApiStatus::OK);
+        EXPECT_EQ(solver.set_parameter(k, "obs_x", 100.0), ApiStatus::OK);
+        EXPECT_EQ(solver.set_parameter(k, "obs_y", 0.0), ApiStatus::OK);
+        EXPECT_EQ(solver.set_parameter(k, "obs_rad", 1.0), ApiStatus::OK);
+        EXPECT_EQ(solver.set_parameter(k, "L", 2.5), ApiStatus::OK);
+        EXPECT_EQ(solver.set_parameter(k, "car_rad", 1.0), ApiStatus::OK);
+        EXPECT_EQ(solver.set_parameter(k, "w_pos", 25.0), ApiStatus::OK);
+        EXPECT_EQ(solver.set_parameter(k, "w_vel", 4.0), ApiStatus::OK);
+        EXPECT_EQ(solver.set_parameter(k, "w_theta", 1.0), ApiStatus::OK);
+        EXPECT_EQ(solver.set_parameter(k, "w_acc", 0.1), ApiStatus::OK);
+        EXPECT_EQ(solver.set_parameter(k, "w_steer", 0.5), ApiStatus::OK);
+    }
+
+    EXPECT_EQ(solver.set_initial_state("x", 0.0), ApiStatus::OK);
+    EXPECT_EQ(solver.set_initial_state("y", 0.0), ApiStatus::OK);
+    EXPECT_EQ(solver.set_initial_state("theta", 0.0), ApiStatus::OK);
+    EXPECT_EQ(solver.set_initial_state("v", 0.0), ApiStatus::OK);
+    solver.rollout_dynamics();
+
+    GeneratedScalingSolution solution;
+    solution.status = solver.solve();
+    solution.info = solver.get_info();
+    EXPECT_TRUE(
+        solution.status == SolverStatus::OPTIMAL || solution.status == SolverStatus::FEASIBLE)
+        << status_to_string(solution.status);
+
+    for (int k = 0; k <= GENERATED_SCALING_HORIZON; ++k) {
+        for (int i = 0; i < CarModel::NX; ++i) {
+            EXPECT_EQ(solver.get_state(k, i, solution.states[k][i]), ApiStatus::OK);
+        }
+        solution.total_cost += solver.get_stage_cost(k);
+        if (k < GENERATED_SCALING_HORIZON) {
+            for (int i = 0; i < CarModel::NU; ++i) {
+                EXPECT_EQ(solver.get_control(k, i, solution.controls[k][i]), ApiStatus::OK);
+            }
+        }
+    }
+    return solution;
+}
+
 struct ScalingBaselineReport {
     SolverStatus status = SolverStatus::UNSOLVED;
     SolverInfo info;
@@ -1072,6 +1170,18 @@ TEST(ScalingRegressionTest, RowScalingPreservesPureAndMixedSoftConstraintOptima)
     EXPECT_NEAR(mixed_scaled, mixed_unscaled, 5e-4);
 }
 
+TEST(ScalingRegressionTest, RowScalingPreservesHardConstraintPrimalSolution)
+{
+    const ObjectiveScalingSolution unscaled
+        = solve_hard_row_scaling_equivalence(ConstraintScalingMethod::NONE);
+    const ObjectiveScalingSolution scaled
+        = solve_hard_row_scaling_equivalence(ConstraintScalingMethod::ROW_INF_NORM);
+
+    EXPECT_NEAR(scaled.control, unscaled.control, 2e-7);
+    EXPECT_NEAR(scaled.terminal_state, unscaled.terminal_state, 2e-7);
+    EXPECT_NEAR(scaled.reported_mu, unscaled.reported_mu, 1e-12);
+}
+
 TEST(ScalingRegressionTest, ObjectiveScalingPreservesTrajectoryOptimum)
 {
     const ObjectiveScalingSolution unscaled
@@ -1094,6 +1204,32 @@ TEST(ScalingRegressionTest, CombinedScalingPreservesMixedSoftConstraintOptimum)
 
     EXPECT_NEAR(unscaled, 1.0, 5e-4);
     EXPECT_NEAR(scaled, unscaled, 5e-4);
+}
+
+TEST(ScalingRegressionTest, CombinedScalingPreservesGeneratedNmpcTrajectory)
+{
+    const GeneratedScalingSolution unscaled = solve_generated_scaling_equivalence(false);
+    const GeneratedScalingSolution scaled = solve_generated_scaling_equivalence(true);
+
+    ASSERT_TRUE(std::isfinite(unscaled.total_cost));
+    ASSERT_TRUE(std::isfinite(scaled.total_cost));
+    EXPECT_GT(unscaled.controls[0][0], 0.1);
+    EXPECT_GT(unscaled.states[GENERATED_SCALING_HORIZON][3], 0.1);
+    EXPECT_NEAR(scaled.total_cost, unscaled.total_cost, 1e-5);
+    EXPECT_LE(unscaled.info.unscaled_primal_inf, 1e-7);
+    EXPECT_LE(scaled.info.unscaled_primal_inf, 1e-7);
+
+    for (int k = 0; k <= GENERATED_SCALING_HORIZON; ++k) {
+        SCOPED_TRACE(k);
+        for (int i = 0; i < CarModel::NX; ++i) {
+            EXPECT_NEAR(scaled.states[k][i], unscaled.states[k][i], 1e-6);
+        }
+        if (k < GENERATED_SCALING_HORIZON) {
+            for (int i = 0; i < CarModel::NU; ++i) {
+                EXPECT_NEAR(scaled.controls[k][i], unscaled.controls[k][i], 1e-6);
+            }
+        }
+    }
 }
 
 TEST(ScalingRegressionTest, ObjectiveScalingPreservesActiveConstraintCentralPath)
