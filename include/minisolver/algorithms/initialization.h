@@ -131,7 +131,7 @@ struct InitializationKernel {
 struct WarmStartKernel {
     template <typename Model, typename TrajArray>
     static double average_complementarity_gap(
-        const TrajArray& traj, int N, const SolverConfig& config)
+        const TrajArray& traj, int N, const SolverConfig& config, double fallback_mu)
     {
         double total_gap = 0.0;
         int total_pairs = 0;
@@ -161,18 +161,20 @@ struct WarmStartKernel {
         }
 
         if (total_pairs == 0) {
-            return config.mu_init;
+            return fallback_mu;
         }
         return total_gap / static_cast<double>(total_pairs);
     }
 
-    static double clamp_mu(const SolverConfig& config, double mu)
+    static double clamp_mu(const SolverConfig& config, double mu, double objective_scale)
     {
+        const double mu_init = objective_scale * config.mu_init;
+        const double mu_final = objective_scale * config.mu_final;
         if (!std::isfinite(mu) || mu <= 0.0) {
-            return config.mu_init;
+            return mu_init;
         }
-        const double lo = std::min(config.mu_init, config.mu_final);
-        const double hi = std::max(config.mu_init, config.mu_final);
+        const double lo = std::min(mu_init, mu_final);
+        const double hi = std::max(mu_init, mu_final);
         return std::max(lo, std::min(hi, mu));
     }
 
@@ -188,20 +190,22 @@ struct WarmStartKernel {
 
     template <typename Model, typename TrajArray>
     static double select_barrier_mu(const SolverConfig& config, const TrajArray& traj, int N,
-        double previous_mu, bool can_reuse_primal_dual)
+        double previous_mu, bool can_reuse_primal_dual, double objective_scale)
     {
+        const double mu_init = objective_scale * config.mu_init;
         if (!can_reuse_primal_dual) {
-            return clamp_mu(config, config.mu_init);
+            return clamp_mu(config, mu_init, objective_scale);
         }
 
         switch (config.warm_start_barrier) {
         case WarmStartBarrierMode::REUSE_PREVIOUS_MU:
-            return clamp_mu(config, previous_mu);
+            return clamp_mu(config, previous_mu, objective_scale);
         case WarmStartBarrierMode::FROM_COMPLEMENTARITY_GAP:
-            return clamp_mu(config, average_complementarity_gap<Model>(traj, N, config));
+            return clamp_mu(config, average_complementarity_gap<Model>(traj, N, config, mu_init),
+                objective_scale);
         case WarmStartBarrierMode::RESET_TO_MU_INIT:
         default:
-            return clamp_mu(config, config.mu_init);
+            return clamp_mu(config, mu_init, objective_scale);
         }
     }
 

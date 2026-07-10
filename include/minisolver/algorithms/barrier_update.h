@@ -8,19 +8,20 @@ namespace minisolver::detail {
 
 struct BarrierUpdateKernel {
     static double update_mu(const SolverConfig& config, double current_mu,
-        double max_barrier_complementarity_residual, double avg_complementarity_gap)
+        double max_barrier_complementarity_residual, double avg_complementarity_gap,
+        double mu_final)
     {
         switch (config.barrier_strategy) {
         case BarrierStrategy::MONOTONE:
             if (max_barrier_complementarity_residual
                 < config.barrier_tolerance_factor * current_mu) {
-                return std::max(config.mu_final, current_mu * config.mu_linear_decrease_factor);
+                return std::max(mu_final, current_mu * config.mu_linear_decrease_factor);
             }
             return current_mu;
         case BarrierStrategy::ADAPTIVE: {
             double target = avg_complementarity_gap * config.mu_safety_margin;
             // Allow mu to hold steady if residuals are not ready for a decrease.
-            return std::max(config.mu_final, std::min(current_mu, target));
+            return std::max(mu_final, std::min(current_mu, target));
         }
         case BarrierStrategy::MEHROTRA: {
             double ratio = avg_complementarity_gap / current_mu;
@@ -34,14 +35,14 @@ struct BarrierUpdateKernel {
             if (sigma > 0.8) {
                 sigma = 0.8;
             }
-            return std::max(config.mu_final, current_mu * sigma);
+            return std::max(mu_final, current_mu * sigma);
         }
         }
         return current_mu;
     }
 
-    static double mehrotra_target_mu(
-        const SolverConfig& config, double mu_curr, double mu_aff, double alpha_aff)
+    static double mehrotra_target_mu(const SolverConfig& config, double mu_curr, double mu_aff,
+        double alpha_aff, double mu_final)
     {
         // Aggressive Update: Use sigma^k with k >= 1.
         double sigma_base = std::pow(mu_aff / mu_curr, 3);
@@ -70,7 +71,7 @@ struct BarrierUpdateKernel {
             sigma = 1e-4;
         }
 
-        return std::max(config.mu_final, sigma * mu_curr);
+        return std::max(mu_final, sigma * mu_curr);
     }
 };
 

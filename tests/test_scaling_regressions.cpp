@@ -184,6 +184,81 @@ struct ObjectiveScalingEquivalenceModel {
     }
 };
 
+struct ObjectiveScalingActiveConstraintModel {
+    static const int NX = 1;
+    static const int NU = 1;
+    static const int NC = 1;
+    static const int NP = 0;
+
+    static constexpr std::array<const char*, NX> state_names = { "x" };
+    static constexpr std::array<const char*, NU> control_names = { "u" };
+    static constexpr std::array<const char*, NP> param_names = {};
+    static constexpr std::array<double, NC> constraint_weights = { 0.0 };
+    static constexpr std::array<int, NC> constraint_types = { 0 };
+
+    template <typename T>
+    static MSVec<T, NX> integrate(
+        const MSVec<T, NX>&, const MSVec<T, NU>& u, const MSVec<T, NP>&, double, IntegratorType)
+    {
+        MSVec<T, NX> next;
+        next(0) = u(0);
+        return next;
+    }
+
+    template <typename T>
+    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    {
+        kp.f_resid(0) = kp.u(0);
+        kp.A.setZero();
+        kp.B(0, 0) = T(1.0);
+    }
+
+    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.g_val(0) = kp.u(0);
+        kp.C.setZero();
+        kp.D(0, 0) = T(1.0);
+    }
+
+    template <typename T> static void compute_terminal_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.g_val(0) = T(-1.0);
+        kp.C.setZero();
+        kp.D.setZero();
+    }
+
+    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.cost = T(0.0);
+        kp.q.setZero();
+        kp.r.setZero();
+        kp.Q.setZero();
+        kp.R.setZero();
+        kp.H.setZero();
+    }
+
+    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        compute_cost_gn(kp);
+    }
+
+    template <typename T> static void compute_terminal_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        const T error = kp.x(0) - T(1.0);
+        kp.cost = T(0.5) * error * error;
+        kp.q(0) = error;
+        kp.r.setZero();
+        kp.Q(0, 0) = T(1.0);
+        kp.R.setZero();
+        kp.H.setZero();
+    }
+
+    template <typename T> static void compute_terminal_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        compute_terminal_cost_gn(kp);
+    }
+};
+
 struct OverflowObjectiveCurvatureModel {
     static const int NX = 1;
     static const int NU = 1;
@@ -655,6 +730,7 @@ struct ObjectiveScalingSolution {
     SolverStatus status = SolverStatus::UNSOLVED;
     double control = 0.0;
     double terminal_state = 0.0;
+    double reported_mu = 0.0;
 };
 
 ObjectiveScalingSolution solve_objective_scaling_equivalence(ObjectiveScalingMethod scaling)
@@ -679,6 +755,36 @@ ObjectiveScalingSolution solve_objective_scaling_equivalence(ObjectiveScalingMet
         << status_to_string(solution.status);
     EXPECT_EQ(solver.get_control(0, 0, solution.control), ApiStatus::OK);
     EXPECT_EQ(solver.get_state(1, 0, solution.terminal_state), ApiStatus::OK);
+    solution.reported_mu = solver.get_info().mu;
+    return solution;
+}
+
+ObjectiveScalingSolution solve_active_constraint_objective_scaling(
+    ObjectiveScalingMethod scaling, BarrierStrategy barrier_strategy)
+{
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.objective_scaling = scaling;
+    config.objective_scale_max = 0.01;
+    config.barrier_strategy = barrier_strategy;
+    config.max_iters = 80;
+    config.mu_init = 1e-2;
+    config.mu_final = 1e-6;
+    config.tol_con = 1e-9;
+    config.tol_dual = 1e-9;
+    config.tol_mu = 2e-6;
+
+    MiniSolver<ObjectiveScalingActiveConstraintModel, 2> solver(1, Backend::CPU_SERIAL, config);
+    EXPECT_EQ(solver.set_initial_state("x", 0.0), ApiStatus::OK);
+    EXPECT_EQ(solver.set_state_guess(1, 0, 0.0), ApiStatus::OK);
+    EXPECT_EQ(solver.set_control_guess(0, 0, -0.1), ApiStatus::OK);
+
+    ObjectiveScalingSolution solution;
+    solution.status = solver.solve();
+    EXPECT_EQ(solution.status, SolverStatus::OPTIMAL) << status_to_string(solution.status);
+    EXPECT_EQ(solver.get_control(0, 0, solution.control), ApiStatus::OK);
+    EXPECT_EQ(solver.get_state(1, 0, solution.terminal_state), ApiStatus::OK);
+    solution.reported_mu = solver.get_info().mu;
     return solution;
 }
 
@@ -978,6 +1084,23 @@ TEST(ScalingRegressionTest, CombinedScalingPreservesMixedSoftConstraintOptimum)
 
     EXPECT_NEAR(unscaled, 1.0, 5e-4);
     EXPECT_NEAR(scaled, unscaled, 5e-4);
+}
+
+TEST(ScalingRegressionTest, ObjectiveScalingPreservesActiveConstraintCentralPath)
+{
+    constexpr std::array<BarrierStrategy, 3> strategies
+        = { BarrierStrategy::MONOTONE, BarrierStrategy::ADAPTIVE, BarrierStrategy::MEHROTRA };
+    for (const BarrierStrategy strategy : strategies) {
+        SCOPED_TRACE(static_cast<int>(strategy));
+        const ObjectiveScalingSolution unscaled
+            = solve_active_constraint_objective_scaling(ObjectiveScalingMethod::NONE, strategy);
+        const ObjectiveScalingSolution scaled = solve_active_constraint_objective_scaling(
+            ObjectiveScalingMethod::HESSIAN_GERSHGORIN, strategy);
+
+        EXPECT_NEAR(scaled.control, unscaled.control, 2e-6);
+        EXPECT_NEAR(scaled.terminal_state, unscaled.terminal_state, 2e-6);
+        EXPECT_NEAR(scaled.reported_mu, unscaled.reported_mu, 1e-12);
+    }
 }
 
 TEST(ScalingRegressionTest, AutomaticScalingRejectsInvalidScaleBounds)

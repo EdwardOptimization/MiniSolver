@@ -820,6 +820,24 @@ private:
         context_.info.problem_scaling_active = build_state_.plan.problem_scaling_active;
     }
 
+    double active_objective_scale_() const
+    {
+        return detail::objective_scaling_active(config) ? trajectory.active()[0].objective_scale
+                                                        : 1.0;
+    }
+
+    double internal_barrier_mu_(double raw_mu) const { return active_objective_scale_() * raw_mu; }
+
+    double raw_objective_quantity_(double internal_value) const
+    {
+        return internal_value / active_objective_scale_();
+    }
+
+    double raw_barrier_mu_(double internal_mu) const
+    {
+        return raw_objective_quantity_(internal_mu);
+    }
+
     void project_iteration_residuals_to_info_(const StepResidualSummary& residuals, double max_dual)
     {
         context_.info.primal_inf = residuals.max_primal_inf;
@@ -827,7 +845,7 @@ private:
         context_.info.dual_inf = max_dual;
         context_.info.complementarity_inf = residuals.max_complementarity_gap;
         context_.info.barrier_centrality_inf = residuals.max_barrier_complementarity_residual;
-        context_.info.mu = residuals.barrier_mu;
+        context_.info.mu = raw_barrier_mu_(residuals.barrier_mu);
     }
 
     void project_postsolve_residuals_to_info_(const PostsolveResiduals& residuals)
@@ -837,7 +855,7 @@ private:
         context_.info.dual_inf = residuals.max_dual_inf;
         context_.info.complementarity_inf = residuals.max_complementarity_gap;
         context_.info.barrier_centrality_inf = residuals.max_barrier_complementarity_residual;
-        context_.info.mu = residuals.barrier_mu;
+        context_.info.mu = raw_barrier_mu_(residuals.barrier_mu);
         context_.info.linear_ok = residuals.linear_ok;
     }
 
@@ -869,7 +887,7 @@ private:
         project_terminal_status_to_info_(
             final_status, loop_status, reason_for_loop_status_(loop_status));
         project_common_info_();
-        context_.info.mu = context_.solve.mu;
+        context_.info.mu = raw_barrier_mu_(context_.solve.mu);
         context_.info.linear_ok = false;
     }
 
@@ -877,11 +895,12 @@ private:
     {
         detail::TerminationSnapshot snapshot;
         snapshot.linear_ok = true;
-        snapshot.primal_inf = residuals.max_primal_inf;
-        snapshot.dual_inf = max_dual;
-        snapshot.complementarity_inf = residuals.max_complementarity_gap;
-        snapshot.barrier_centrality_inf = residuals.max_barrier_complementarity_residual;
-        snapshot.mu = residuals.barrier_mu;
+        snapshot.primal_inf = residuals.max_unscaled_primal_inf;
+        snapshot.dual_inf = raw_objective_quantity_(max_dual);
+        snapshot.complementarity_inf = raw_objective_quantity_(residuals.max_complementarity_gap);
+        snapshot.barrier_centrality_inf
+            = raw_objective_quantity_(residuals.max_barrier_complementarity_residual);
+        snapshot.mu = raw_barrier_mu_(residuals.barrier_mu);
         return detail::TerminationKernel::check_convergence(config, snapshot);
     }
 
@@ -889,11 +908,12 @@ private:
     {
         detail::TerminationSnapshot snapshot;
         snapshot.linear_ok = residuals.linear_ok;
-        snapshot.primal_inf = residuals.max_primal_inf;
-        snapshot.dual_inf = residuals.max_dual_inf;
-        snapshot.complementarity_inf = residuals.max_complementarity_gap;
-        snapshot.barrier_centrality_inf = residuals.max_barrier_complementarity_residual;
-        snapshot.mu = residuals.barrier_mu;
+        snapshot.primal_inf = residuals.max_unscaled_primal_inf;
+        snapshot.dual_inf = raw_objective_quantity_(residuals.max_dual_inf);
+        snapshot.complementarity_inf = raw_objective_quantity_(residuals.max_complementarity_gap);
+        snapshot.barrier_centrality_inf
+            = raw_objective_quantity_(residuals.max_barrier_complementarity_residual);
+        snapshot.mu = raw_barrier_mu_(residuals.barrier_mu);
         return detail::TerminationKernel::check_convergence(config, snapshot);
     }
 
@@ -910,7 +930,7 @@ private:
         }
 
         detail::TerminationSnapshot snapshot;
-        snapshot.primal_inf = residuals.max_primal_inf;
+        snapshot.primal_inf = residuals.max_unscaled_primal_inf;
         if (detail::TerminationKernel::check_acceptable_nmpc_primal(config, snapshot)) {
             return SolverStatus::FEASIBLE;
         }
@@ -932,7 +952,7 @@ private:
         }
 
         detail::TerminationSnapshot snapshot;
-        snapshot.primal_inf = residuals.max_primal_inf;
+        snapshot.primal_inf = residuals.max_unscaled_primal_inf;
         if (detail::TerminationKernel::check_acceptable_nmpc_primal(config, snapshot)) {
             return SolverStatus::FEASIBLE;
         }
@@ -952,7 +972,8 @@ private:
         double current_cost, double last_cost, double last_mu) const
     {
         return detail::TerminationKernel::should_stop_for_cost_stagnation(config,
-            context_.metrics.last_prim_inf, current_cost, last_cost, context_.solve.mu, last_mu);
+            context_.metrics.last_prim_inf, current_cost, last_cost,
+            raw_barrier_mu_(context_.solve.mu), raw_barrier_mu_(last_mu));
     }
 
     StepResidualSummary evaluate_step_model_(TrajArray& traj)
@@ -1228,8 +1249,8 @@ private:
     {
         // For outer-loop heuristics (e.g. cost stagnation), store feasibility of the *current*
         // iterate, i.e. after line-search has potentially swapped buffers.
-        context_.metrics.last_prim_inf = compute_max_violation(trajectory.active());
-        context_.metrics.last_dual_inf = max_dual_inf;
+        context_.metrics.last_prim_inf = compute_unscaled_max_violation(trajectory.active());
+        context_.metrics.last_dual_inf = raw_objective_quantity_(max_dual_inf);
     }
 
     SolverStatus classify_tiny_step_stagnation_(double max_prim_inf) const
@@ -1374,7 +1395,7 @@ private:
         }
 
         double mu_target = detail::BarrierUpdateKernel::mehrotra_target_mu(
-            config, mu_curr, mu_aff, alpha_aff.combined());
+            config, mu_curr, mu_aff, alpha_aff.combined(), internal_barrier_mu_(config.mu_final));
 
         // 2. Corrector Step
         // Solve with mu_target and affine correction term.
@@ -1481,7 +1502,8 @@ private:
     void update_barrier(double max_barrier_complementarity_residual, double avg_complementarity_gap)
     {
         context_.solve.mu = detail::BarrierUpdateKernel::update_mu(config, context_.solve.mu,
-            max_barrier_complementarity_residual, avg_complementarity_gap);
+            max_barrier_complementarity_residual, avg_complementarity_gap,
+            internal_barrier_mu_(config.mu_final));
     }
 
     void print_iteration_log(double alpha, bool header = false)
@@ -1542,10 +1564,11 @@ private:
 
         ss << std::left << std::setw(5) << context_.solve.current_iter << std::scientific
            << std::setprecision(3) << std::setw(12) << total_cost << std::fixed
-           << std::setprecision(2) << std::setw(10) << std::log10(context_.solve.mu)
-           << std::setw(10) << std::log10(context_.solve.reg) << std::scientific
-           << std::setprecision(2) << std::setw(10) << max_prim_inf << std::setw(10) << max_dual_inf
-           << std::fixed << std::setprecision(3) << std::setw(10) << alpha;
+           << std::setprecision(2) << std::setw(10)
+           << std::log10(raw_barrier_mu_(context_.solve.mu)) << std::setw(10)
+           << std::log10(context_.solve.reg) << std::scientific << std::setprecision(2)
+           << std::setw(10) << max_prim_inf << std::setw(10) << max_dual_inf << std::fixed
+           << std::setprecision(3) << std::setw(10) << alpha;
 
         if (config.barrier_strategy == BarrierStrategy::MEHROTRA) {
             ss << std::fixed << std::setprecision(3) << std::setw(10)
@@ -1659,7 +1682,7 @@ private:
         }
         double saved_mu = context_.solve.mu;
         double saved_reg = context_.solve.reg;
-        context_.solve.mu = config.restoration_mu;
+        context_.solve.mu = internal_barrier_mu_(config.restoration_mu);
         context_.solve.reg = config.restoration_reg;
 
         auto& traj = trajectory.active();
@@ -1989,10 +2012,10 @@ private:
             config.feasible_tol_scale,
         };
         const detail::ResidualStagnationSample sample {
-            residuals.max_primal_inf,
-            max_dual_inf,
-            residuals.max_complementarity_gap,
-            context_.solve.mu,
+            residuals.max_unscaled_primal_inf,
+            raw_objective_quantity_(max_dual_inf),
+            raw_objective_quantity_(residuals.max_complementarity_gap),
+            raw_barrier_mu_(context_.solve.mu),
             context_.solve.current_iter,
         };
         const detail::ResidualStagnationResult monitor_result
@@ -2179,7 +2202,7 @@ private:
         }
 
         GlobalizationResult globalization
-            = globalize_step_(residuals.barrier_mu, residuals.max_primal_inf);
+            = globalize_step_(residuals.barrier_mu, residuals.max_unscaled_primal_inf);
         if (globalization.status != SolverStatus::UNSOLVED) {
             result.status = globalization.status;
             return result;
@@ -2213,8 +2236,8 @@ private:
             line_search->reset();
         }
 
-        const double next_mu = detail::WarmStartKernel::select_barrier_mu<Model>(
-            config, trajectory.active(), N, previous_mu, can_reuse_primal_dual);
+        const double next_mu = detail::WarmStartKernel::select_barrier_mu<Model>(config,
+            trajectory.active(), N, previous_mu, can_reuse_primal_dual, active_objective_scale_());
         const double next_reg
             = detail::WarmStartKernel::select_regularization(config, previous_reg);
         context_.reset_algorithmic(next_mu, next_reg);
@@ -2368,11 +2391,12 @@ private:
     {
         detail::TerminationSnapshot snapshot;
         snapshot.linear_ok = residuals.linear_ok;
-        snapshot.primal_inf = residuals.max_primal_inf;
-        snapshot.dual_inf = residuals.max_dual_inf;
-        snapshot.complementarity_inf = residuals.max_complementarity_gap;
-        snapshot.barrier_centrality_inf = residuals.max_barrier_complementarity_residual;
-        snapshot.mu = residuals.barrier_mu;
+        snapshot.primal_inf = residuals.max_unscaled_primal_inf;
+        snapshot.dual_inf = raw_objective_quantity_(residuals.max_dual_inf);
+        snapshot.complementarity_inf = raw_objective_quantity_(residuals.max_complementarity_gap);
+        snapshot.barrier_centrality_inf
+            = raw_objective_quantity_(residuals.max_barrier_complementarity_residual);
+        snapshot.mu = raw_barrier_mu_(residuals.barrier_mu);
 
         const SolverStatus quality_status
             = detail::TerminationKernel::classify_solution_quality(config, snapshot);

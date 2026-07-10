@@ -211,9 +211,11 @@ TEST(BarrierResidualContractTest, MonotoneBarrierDecreaseWaitsForCentralityReadi
     config.mu_linear_decrease_factor = 0.2;
     config.barrier_tolerance_factor = 0.5;
 
-    EXPECT_DOUBLE_EQ(detail::BarrierUpdateKernel::update_mu(config, 1e-2, 6e-3, 0.0), 1e-2)
+    EXPECT_DOUBLE_EQ(
+        detail::BarrierUpdateKernel::update_mu(config, 1e-2, 6e-3, 0.0, config.mu_final), 1e-2)
         << "Monotone barrier update should hold mu until centrality residual is ready.";
-    EXPECT_DOUBLE_EQ(detail::BarrierUpdateKernel::update_mu(config, 1e-2, 4e-3, 0.0), 2e-3);
+    EXPECT_DOUBLE_EQ(
+        detail::BarrierUpdateKernel::update_mu(config, 1e-2, 4e-3, 0.0, config.mu_final), 2e-3);
 }
 
 TEST(BarrierResidualContractTest, AdaptiveBarrierTargetsSafeAverageGapWithoutIncreasing)
@@ -223,9 +225,11 @@ TEST(BarrierResidualContractTest, AdaptiveBarrierTargetsSafeAverageGapWithoutInc
     config.mu_final = 1e-6;
     config.mu_safety_margin = 0.25;
 
-    EXPECT_DOUBLE_EQ(detail::BarrierUpdateKernel::update_mu(config, 1e-2, 0.0, 8e-3), 2e-3)
+    EXPECT_DOUBLE_EQ(
+        detail::BarrierUpdateKernel::update_mu(config, 1e-2, 0.0, 8e-3, config.mu_final), 2e-3)
         << "Adaptive update should target safety-scaled average complementarity.";
-    EXPECT_DOUBLE_EQ(detail::BarrierUpdateKernel::update_mu(config, 1e-2, 0.0, 8e-2), 1e-2)
+    EXPECT_DOUBLE_EQ(
+        detail::BarrierUpdateKernel::update_mu(config, 1e-2, 0.0, 8e-2, config.mu_final), 1e-2)
         << "Adaptive update should not increase the current barrier parameter.";
 }
 
@@ -238,7 +242,8 @@ TEST(BarrierResidualContractTest, BarrierUpdateDoesNotDecreaseBelowMuFinal)
     monotone.barrier_tolerance_factor = 1.0;
 
     EXPECT_DOUBLE_EQ(
-        detail::BarrierUpdateKernel::update_mu(monotone, 2e-6, 0.0, 0.0), monotone.mu_final);
+        detail::BarrierUpdateKernel::update_mu(monotone, 2e-6, 0.0, 0.0, monotone.mu_final),
+        monotone.mu_final);
 
     SolverConfig adaptive;
     adaptive.barrier_strategy = BarrierStrategy::ADAPTIVE;
@@ -246,7 +251,24 @@ TEST(BarrierResidualContractTest, BarrierUpdateDoesNotDecreaseBelowMuFinal)
     adaptive.mu_safety_margin = 0.1;
 
     EXPECT_DOUBLE_EQ(
-        detail::BarrierUpdateKernel::update_mu(adaptive, 2e-6, 0.0, 1e-8), adaptive.mu_final);
+        detail::BarrierUpdateKernel::update_mu(adaptive, 2e-6, 0.0, 1e-8, adaptive.mu_final),
+        adaptive.mu_final);
+}
+
+TEST(BarrierResidualContractTest, BarrierUpdateUsesCallerProvidedInternalFloor)
+{
+    SolverConfig config;
+    config.barrier_strategy = BarrierStrategy::MONOTONE;
+    config.mu_final = 1e-6;
+    config.mu_linear_decrease_factor = 0.1;
+    config.barrier_tolerance_factor = 1.0;
+    constexpr double internal_floor = 1e-8;
+
+    EXPECT_DOUBLE_EQ(detail::BarrierUpdateKernel::update_mu(config, 2e-8, 0.0, 0.0, internal_floor),
+        internal_floor);
+    EXPECT_DOUBLE_EQ(
+        detail::BarrierUpdateKernel::mehrotra_target_mu(config, 2e-8, 0.0, 1.0, internal_floor),
+        internal_floor);
 }
 
 TEST(BarrierResidualContractTest, PostsolveResidualsRecordBarrierMuSnapshot)
