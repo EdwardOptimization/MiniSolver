@@ -15,6 +15,9 @@ evidence logs, and design decisions separate so each file has a clear role.
   complete.
 - [Replay Corpus Plan](testing/replay-corpus-plan.md): in-repository
   correctness/replay scenarios and metrics.
+- [Realtime Qualification Plan](testing/realtime-qualification-plan.md):
+  portable smoke, paired performance regression, target deadline, and
+  hard-realtime evidence boundaries.
 - [MiniSolver Behavior Contracts](contracts/README.md): stable behavior
   contracts for solver internals and evidence ownership.
 - [Module Inventory](modules/README.md): implementation module boundaries,

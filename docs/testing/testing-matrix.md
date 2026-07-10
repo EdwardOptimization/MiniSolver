@@ -37,6 +37,11 @@ Out of scope for this matrix:
 | Stress | Long iteration or capacity tests | filter ring-buffer wrap, zero-malloc variants | Every commit if fast; otherwise nightly |
 | Benchmark | Runtime and accuracy comparisons | nmpc-bench, matrix microbenchmarks | Manual/nightly, not unit CI |
 
+Quantitative timing and release evidence follows
+[`realtime-qualification-plan.md`](realtime-qualification-plan.md). Shared CI
+owns only the portable `RT-G0` smoke; target timing claims require pinned-host
+or target-bound evidence.
+
 ## Required Matrix
 
 ### Backends
