@@ -160,11 +160,18 @@ MiniSolver should distinguish these metrics:
 | Metric | Meaning | Used for |
 | --- | --- | --- |
 | `primal_inf` | max dynamics defect and true constraint violation | `OPTIMAL`, `FEASIBLE`, restoration decisions |
-| `dual_inf` | stationarity / Lagrangian-gradient residual | `OPTIMAL` |
+| `dual_inf` | reduced discrete stationarity / Lagrangian-gradient residual | `OPTIMAL` |
 | `complementarity_inf` | max true complementarity gap, e.g. `s * lambda` and `soft_s * (w - lambda)` | `OPTIMAL` |
 | `barrier_centrality_inf` | max centrality residual `|s * lambda - mu|` | barrier update, debugging, centering diagnostics |
 | `avg_complementarity_gap` | average true complementarity gap | adaptive barrier / Mehrotra target updates |
 | `mu` | internal barrier target | algorithm state, warm start, barrier schedule |
+
+`dual_inf` is evaluated independently of the direction backend. Postsolve forms
+the terminal costate `pi_N = q_N + C_N^T lambda_N`, applies the discrete adjoint
+recursion backward, and measures
+`r_k + B_k^T pi_{k+1} + D_k^T lambda_k` at each control stage. The
+barrier-eliminated Riccati vectors `q_bar/r_bar` are Newton-system work values and
+must not certify strict stationarity.
 
 This avoids the current ambiguity where `tol_mu` can mean either barrier target
 progress or true KKT complementarity.

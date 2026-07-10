@@ -19,7 +19,7 @@ gaps.
 | `MOD-ALG-INIT` | `include/minisolver/algorithms/initialization.h` | [`alg-initialization.md`](alg-initialization.md) | `draft` |
 | `MOD-ALG-LS` | `include/minisolver/algorithms/line_search.h` | [`alg-line-search.md`](alg-line-search.md) | `draft` |
 | `MOD-ALG-EVAL` | `include/minisolver/algorithms/model_evaluation.h` | [`alg-model-evaluation.md`](alg-model-evaluation.md) | `draft` |
-| `MOD-ALG-TERM` | `include/minisolver/algorithms/termination.h`, `include/minisolver/algorithms/residual_stagnation_monitor.h` | [`alg-termination.md`](alg-termination.md) | `draft` |
+| `MOD-ALG-TERM` | `include/minisolver/algorithms/termination.h`, `include/minisolver/algorithms/kkt_residual.h`, `include/minisolver/algorithms/residual_stagnation_monitor.h` | [`alg-termination.md`](alg-termination.md) | `draft` |
 | `MOD-ALG-BARRIER` | `include/minisolver/algorithms/barrier_update.h` | [`alg-barrier.md`](alg-barrier.md) | `draft` |
 | `MOD-INTEGRATOR` | `include/minisolver/integrator/*.h` | [`integrator.md`](integrator.md) | `draft` |
 | `MOD-MATRIX` | `include/minisolver/matrix/*.h` | [`matrix.md`](matrix.md) | `draft` |

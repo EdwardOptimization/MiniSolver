@@ -288,7 +288,7 @@ The module inventory should start with these implementation modules.
 | `MOD-ALG-INIT` | `algorithms/initialization.h` | Slack, dual, and soft slack initialization on a central path. |
 | `MOD-ALG-LS` | `algorithms/line_search.h` | Merit, filter, and no-line-search globalization. |
 | `MOD-ALG-EVAL` | `algorithms/model_evaluation.h` | Model evaluation, cost/constraint packets, true/QP/SOC packets, scaling application. |
-| `MOD-ALG-TERM` | `algorithms/termination.h`, `algorithms/residual_stagnation_monitor.h` | Convergence, feasible shortcuts, stagnation exits, loop-level reason selection. |
+| `MOD-ALG-TERM` | `algorithms/termination.h`, `algorithms/kkt_residual.h`, `algorithms/residual_stagnation_monitor.h` | Reduced KKT stationarity, convergence, feasible shortcuts, stagnation exits, loop-level reason selection. |
 | `MOD-ALG-BARRIER` | `algorithms/barrier_update.h` | Barrier update policy and `mu` evolution. |
 | `MOD-INTEGRATOR` | `integrator/*.h` | Explicit/implicit integration, Newton solve, numerical Jacobian support. |
 | `MOD-MATRIX` | `matrix/*.h` | Matrix storage, kernels, policies, backend-independent math primitives. |

@@ -38,7 +38,7 @@ Out of scope:
 | Active final trajectory | `MOD-CORE-TRAJ` | Last accepted iterate or current initial guess. |
 | Loop exit status/reason | `MOD-SOLVER-ROUTE` | May be success-like or failure. |
 | Solver config/tolerances | `MOD-CORE-CONFIG` | Validated. |
-| Linear solver scratch | `MOD-SOLVER-RICCATI` | Used for fresh dual residual when needed. |
+| Current objective, dynamics, constraint, and dual packets | Model evaluation/trajectory | Used by the backend-independent discrete adjoint residual. |
 
 ## Outputs
 
@@ -59,7 +59,7 @@ Out of scope:
 | ID | Requirement | Evidence status |
 | --- | --- | --- |
 | `POST-001` | Postsolve must refresh primal residuals at the final active trajectory. | `covered` |
-| `POST-002` | Postsolve must refresh dual residuals before final strict KKT classification. | `covered` |
+| `POST-002` | Postsolve must refresh true reduced KKT stationarity before final strict classification and must not reuse a barrier-eliminated Newton RHS. | `covered` |
 | `POST-003` | Postsolve must check strict `OPTIMAL` before primal-only `FEASIBLE`. | `covered` |
 | `POST-004` | Success-like loop exits that fail final primal feasibility become postsolve infeasible. | `covered` |
 | `POST-005` | Non-finite postsolve residuals produce numerical failure rather than success. | `covered` |
@@ -78,7 +78,8 @@ Out of scope:
 
 ## Numeric And Performance Constraints
 
-- Postsolve may do fresh residual work; it is outside the hottest inner kernel.
+- Postsolve uses an allocation-free O(N) adjoint sweep and must not execute an
+  additional Riccati direction solve merely to obtain `dual_inf`.
 - Postsolve must not mutate model structure or public config.
 
 ## Tests And Evidence

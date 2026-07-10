@@ -37,7 +37,7 @@ dynamics-defect refinement, and unsupported backend reporting.
 | --- | --- | --- |
 | `dx`, `du`, `ds`, `dlam`, `dsoft_s` | Line search and residual checks | Search direction. |
 | `K`, `d` | Direction refinement and rollout use | Feedback gain and feedforward term. |
-| `Q_bar`, `R_bar`, `H_bar`, `q_bar`, `r_bar` | Solver diagnostics and residual evaluation | Barrier-modified system. |
+| `Q_bar`, `R_bar`, `H_bar`, `q_bar`, `r_bar` | Riccati direction solve | Barrier-modified Newton system; not a strict KKT residual. |
 | `LinearSolveResult` | Solver route | Success/failure and degraded-step diagnostics. |
 
 ## Owned State
@@ -65,8 +65,8 @@ dynamics-defect refinement, and unsupported backend reporting.
 
 - Hot path: yes
 - Solve-time allocation allowed: no
-- Notes: workspace is persistent; scratch dual-residual evaluation should use
-  local fixed-size workspace.
+- Notes: workspace is persistent. Final stationarity evaluation belongs to the
+  backend-independent termination kernel and does not invoke Riccati.
 
 ## Failure Semantics
 

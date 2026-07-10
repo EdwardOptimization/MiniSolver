@@ -51,7 +51,7 @@ ownership, including clear vs full-overwrite rules.
 
 | Contract ID | Evidence | Status |
 | --- | --- | --- |
-| `CODEGEN-020` | `tests/test_asset_regressions.cpp`, generated C++ compile/run checks in `tests/minimodel/*.py` | `covered` |
+| `CODEGEN-020` | `tests/test_asset_regressions.cpp`, `tests/minimodel/test_dynamics_dsl.py::test_generated_explicit_runge_kutta_matches_independent_oracle`, generated C++ compile/run checks in `tests/minimodel/*.py` | `covered` |
 | `CODEGEN-021` | `tests/minimodel/test_residual_costs.py::test_full_generated_packets_skip_clear` | `covered` |
 | `CODEGEN-022` | `tests/minimodel/test_residual_costs.py::test_sparse_generated_packets_zero_first_then_assign_nonzero` | `covered` |
 | `CODEGEN-023` | `tests/minimodel/test_constraints.py::test_l1_only_soft_weight_update_does_not_clear_l2_packet`, `tests/minimodel/test_constraints.py::test_soft_constraint_parameter_weight_packet_updates_knot` | `covered` |

@@ -7,6 +7,7 @@ Status: draft
 Files:
 
 - `include/minisolver/algorithms/termination.h`
+- `include/minisolver/algorithms/kkt_residual.h`
 - `include/minisolver/algorithms/residual_stagnation_monitor.h`
 
 Owner layer:
@@ -15,9 +16,10 @@ Owner layer:
 
 ## Purpose
 
-Own strict KKT convergence checks, acceptable NMPC primal shortcut predicate,
-fixed-iteration profile detection, tiny-step classification, cost stagnation,
-and residual stagnation monitoring.
+Own backend-independent reduced KKT stationarity evaluation, strict convergence
+checks, acceptable NMPC primal shortcut predicate, fixed-iteration profile
+detection, tiny-step classification, cost stagnation, and residual stagnation
+monitoring.
 
 ## Inputs
 
@@ -35,6 +37,7 @@ and residual stagnation monitoring.
 | Boolean convergence/feasible decisions | Solver route | Whether loop may exit. |
 | `SolverStatus` classification | Solver route/postsolve | Candidate quality from current residuals. |
 | Residual stagnation result | Solver route | Insufficient-progress loop exit. |
+| `DualResidualResult` | Solver route/postsolve | Fresh reduced stationarity and finite-evaluation status. |
 
 ## Owned State
 
@@ -46,12 +49,15 @@ and residual stagnation monitoring.
 
 - `detail::TerminationKernel`
 - `detail::TerminationSnapshot`
+- `detail::evaluate_reduced_dual_residual()`
 - `detail::ResidualStagnationMonitor`
 
 ## Internal Contracts
 
 - `OPTIMAL` requires strict KKT: linear ok, primal, dual, and true
   complementarity.
+- Strict dual quality comes from the discrete adjoint residual, never from
+  barrier-modified Riccati work vectors.
 - `FEASIBLE` is primal-acceptable and may be finalized by postsolve.
 - Residual stagnation is a loop-level insufficient-progress signal, not an
   infeasibility certificate.

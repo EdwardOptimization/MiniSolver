@@ -29,7 +29,7 @@ kernel performance-sensitive policy.
 | `MAT-002` | If no backend macro is selected, Eigen is the default. | `covered` |
 | `MAT-003` | `MatOps` provides the operations required by solver, Riccati, line search, and integrator code. | `covered` |
 | `MAT-004` | MiniMatrix and Eigen behavior must stay numerically compatible for covered operations. | `covered` |
-| `MAT-005` | Finite checks needed under `-ffast-math` use bit-level helpers where standard checks are unsafe. | `covered` |
+| `MAT-005` | Finite checks needed under `-ffast-math` use bit-level helpers where standard checks are unsafe, and norm reductions never turn NaN/Inf into a finite neutral value. | `covered` |
 | `MAT-006` | Kernel unroll policy changes require tests and, for performance claims, benchmark evidence. | `covered` |
 
 ## Failure Semantics
@@ -47,7 +47,7 @@ kernel performance-sensitive policy.
 | `MAT-002` | CMake inspection, Eigen default full `ctest` evidence in `docs/testing/contract-rollout-completion-audit.md` | `covered` |
 | `MAT-003` | `tests/test_matrix.cpp`, `tests/test_mini_matrix.cpp`, full Eigen/custom `ctest` | `covered` |
 | `MAT-004` | `tests/test_mini_matrix.cpp`, full custom build, `docs/testing/contract-rollout-completion-audit.md` | `covered` |
-| `MAT-005` | `tests/test_mini_matrix.cpp::MiniMatrixTest.Kernel_HasNanAndAllFiniteBoundaryCases`, `docs/adr/0003-minisolver-matrix-kernels.md` | `covered` |
+| `MAT-005` | `tests/test_mini_matrix.cpp::MiniMatrixTest.Kernel_HasNanAndAllFiniteBoundaryCases`, `tests/test_mini_matrix.cpp::MiniMatrixTest.NormInfPreservesNonFiniteEvidence`, `docs/adr/0003-minisolver-matrix-kernels.md` | `covered` |
 | `MAT-006` | `docs/matrix/matrix-policy-guide.md`, `docs/matrix/matrix-kernel-benchmark-notes.md`, matrix kernel tests | `covered` |
 
 ## Open Gaps

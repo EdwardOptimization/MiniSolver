@@ -5,6 +5,7 @@ Status: draft
 Owner modules:
 
 - `MOD-ALG-EVAL`
+- `MOD-ALG-TERM`
 - `MOD-SOLVER-ROUTE`
 - `MOD-CORE-TYPES`
 
@@ -30,7 +31,7 @@ In scope:
 
 Out of scope:
 
-- Exact KKT derivative formulas.
+- Direction-system Hessian and barrier-elimination formulas.
 - External physical-unit acceptance policy.
 
 ## Inputs
@@ -48,7 +49,7 @@ Out of scope:
 | --- | --- | --- |
 | `primal_inf` | Internal scaled primal feasibility metric. | Termination/postsolve |
 | `unscaled_primal_inf` | Raw model-unit diagnostic. | User/benchmark |
-| `dual_inf` | Stationarity residual. | Termination/postsolve |
+| `dual_inf` | Reduced discrete KKT stationarity residual. | Termination/postsolve |
 | `complementarity_inf` | True KKT complementarity quality. | Termination/postsolve |
 | `barrier_centrality_inf` | Barrier centrality diagnostic. | Logs/tests |
 | `avg_complementarity_gap` | Barrier update input. | Barrier update |
@@ -66,7 +67,7 @@ Out of scope:
 | --- | --- | --- |
 | `NUM-020` | `primal_inf` is the internal residual used by termination and final feasible classification. | `covered` |
 | `NUM-021` | `unscaled_primal_inf` is diagnostic and must preserve raw model-unit interpretation under row scaling. | `covered` |
-| `NUM-022` | `dual_inf` must be refreshed before strict final convergence classification. | `covered` |
+| `NUM-022` | `dual_inf` must be refreshed from the current `q/r/A/B/C/D/lambda` packets with a backend-independent discrete adjoint sweep; barrier-eliminated `q_bar/r_bar` are not a strict stationarity certificate. | `covered` |
 | `NUM-023` | `complementarity_inf` must measure true complementarity quality, not `mu` alone. | `covered` |
 | `NUM-024` | `barrier_centrality_inf` may diagnose central path quality but is not alone a strict KKT certificate. | `covered` |
 | `NUM-025` | Average complementarity gap must not be reduced by invalid negative L1 soft-dual gaps. | `covered` |
@@ -83,6 +84,9 @@ Out of scope:
 ## Numeric And Performance Constraints
 
 - Residual calculations must be allocation-free.
+- The terminal costate is `q_N + C_N^T lambda_N`; the backward adjoint recursion
+  satisfies state stationarity, and `dual_inf` is the maximum stage control
+  residual `r_k + B_k^T pi_{k+1} + D_k^T lambda_k`.
 - Scaled and unscaled metrics must not be mixed in termination unless a future
   contract explicitly changes that policy.
 
@@ -92,7 +96,7 @@ Out of scope:
 | --- | --- | --- |
 | `NUM-020` | `tests/test_termination.cpp::TerminationTest.AcceptableNmpcAcceptedStepRefreshesPrimalResidual`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingNormalizesInternalPrimalMetric`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.PostsolveRechecksPrimalResidualAfterLoopOptimal` | `covered` |
 | `NUM-021` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingNormalizesInternalPrimalMetric`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingScalesConstraintPacketsOnly` | `covered` |
-| `NUM-022` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.PostsolveRechecksDualResidualAfterLoopOptimal`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.PostsolveRejectsNonFiniteDualResidual` | `covered` |
+| `NUM-022` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.PostsolveRechecksDualResidualAfterLoopOptimal`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.PostsolveProvesStrictOptimalWhenFreshKktResidualsPass`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.PostsolveRejectsNonFiniteDualResidual` | `covered` |
 | `NUM-023` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceUsesTrueComplementarityGapSnapshot`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceUsesKktComplementarityNotBarrierTarget`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceRejectsLargeTrueComplementarityAtMuFinal` | `covered` |
 | `NUM-024` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.StepResidualSummaryRecordsBarrierMuSnapshot`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.PostsolveResidualsRecordBarrierMuSnapshot`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceRejectsLargeTrueComplementarityAtMuFinal` | `covered` |
 | `NUM-025` | `tests/test_soft_constraints.cpp::SoftConstraintTest.L1NegativeSoftDualDoesNotReduceAverageComplementarity` | `covered` |

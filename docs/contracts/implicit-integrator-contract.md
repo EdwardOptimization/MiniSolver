@@ -46,7 +46,7 @@ solve behavior, Jacobian inversion, and invalid dynamics marking.
 | --- | --- | --- |
 | `INT-020` | `tests/test_integrator.cpp::ImplicitIntegratorTest.RejectsUnsupportedDirectIntegratorType`, `tests/test_integrator.cpp::ImplicitIntegratorTest.DispatchRejectsImplicitWithoutContinuousDynamics` | `covered` |
 | `INT-021` | `tests/test_integrator.cpp::ImplicitIntegratorTest.JacobianAccuracy`, `tests/test_integrator.cpp::ImplicitIntegratorTest.JacobiansMatchFiniteDifferenceForAllImplicitSchemes` | `covered` |
-| `INT-022` | `tests/test_integrator.cpp::ImplicitIntegratorTest.FailedNewtonSolveInvalidatesDynamics`, `tests/test_integrator.cpp::ImplicitIntegratorTest.FailedNewtonSolveInvalidatesStandaloneIntegrate` | `covered` |
+| `INT-022` | `tests/test_integrator.cpp::ImplicitIntegratorTest.FailedNewtonSolveInvalidatesDynamics`, `tests/test_integrator.cpp::ImplicitIntegratorTest.FailedNewtonSolveInvalidatesStandaloneIntegrate`, `tests/test_integrator.cpp::ImplicitIntegratorTest.NonFiniteDynamicsCannotReportNewtonSuccess` | `covered` |
 | `INT-023` | `tests/test_integrator.cpp::ImplicitIntegratorTest.SingularJacobianMarksDynamicsInvalid` | `covered` |
 | `INT-024` | `tests/test_integrator.cpp::ImplicitIntegratorTest.JacobiansMatchFiniteDifferenceForAllImplicitSchemes`, `tests/test_implicit_sparse_riccati.cpp`, `tests/test_replay_corpus.cpp::ReplayCorpusTest.GeneratedImplicitIntegratorConvergesAndReplaysPreSolveSnapshot` | `covered` |
 | `INT-025` | `tests/test_integrator.cpp::ImplicitIntegratorTest.NewtonDoesNotDampSolvableIllConditionedJacobian` | `covered` |
