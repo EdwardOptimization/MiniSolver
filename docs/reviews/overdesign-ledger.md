@@ -78,10 +78,9 @@ Category: product-boundary
 
 Decision: docs-only
 
-Reason: `SolverStatus::FEASIBLE` uses the solver's internal scaled feasibility
-metric by design. `SolverInfo::unscaled_primal_inf` already reports model-unit
-feasibility. Adding a new status knob would increase status semantics complexity
-before benchmarks prove the need.
+Reason: `SolverStatus::FEASIBLE` already uses the raw model-unit feasibility
+certificate exposed as `SolverInfo::unscaled_primal_inf`. A second status knob
+would duplicate the current contract and increase status semantics complexity.
 
 Evidence: `docs/architecture/scaling-normalization-design.md` and
 `docs/architecture/solver-status-semantics.md` document the scaled/unscaled

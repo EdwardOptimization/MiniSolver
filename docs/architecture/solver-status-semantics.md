@@ -63,11 +63,10 @@ Status groups:
 adding that status would create an API promise without evidence.
 
 When constraint or problem scaling is enabled, `FEASIBLE` uses
-`SolverInfo::primal_inf`, the internal scaled feasibility metric. This keeps the
-solver's globalization and termination rules consistent with the KKT system it
-actually solved. User-facing diagnostics should also inspect
-`SolverInfo::unscaled_primal_inf`, which reports raw model-unit constraint
-residuals and dynamics defects.
+`SolverInfo::unscaled_primal_inf`, the raw model-unit feasibility certificate.
+`SolverInfo::primal_inf` remains the internal scaled metric used by numerical
+algorithms and diagnostics, but it cannot by itself certify returned-iterate
+quality.
 
 Postsolve precedence:
 

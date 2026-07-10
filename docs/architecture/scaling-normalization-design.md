@@ -84,15 +84,16 @@ problem_scaling = ProblemScalingMethod::NONE;
 ```
 
 This is deliberate. Scaling changes internal residual units, objective
-curvature magnitude, merit/filter comparisons, and termination interpretation,
-even though it preserves the raw-model primal optimum.
+curvature magnitude, search directions, and merit/filter comparisons, even
+though it preserves the raw-model primal optimum and raw-unit termination
+contract.
 Keeping `NONE` as the default preserves compatibility and keeps the reference
 path easy to reason about.
 
 The recommended robust configuration for badly scaled NMPC problems is:
 
 ```cpp
-config.problem_scaling = ProblemScalingMethod::RUIZ_EQUILIBRATION;
+config.problem_scaling = ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
 ```
 
 This is a config profile, not a public strategy/plugin. It composes the current
@@ -117,7 +118,7 @@ enum class ObjectiveScalingMethod {
 
 enum class ProblemScalingMethod {
     NONE,
-    RUIZ_EQUILIBRATION
+    OBJECTIVE_CONSTRAINT_SCALING
 };
 
 struct SolverConfig {
@@ -156,7 +157,7 @@ MiniSolver must not blur these quantities:
 | --- | --- |
 | Unscaled state/control/parameter values | User API, warm-start inputs, final solution, logs in physical units |
 | Unscaled true constraint residuals | Final feasibility report and debugging |
-| Scaled true constraint residuals | Filter/merit/convergence when scaling is enabled |
+| Scaled true constraint residuals | Filter/merit and internal progress metrics when scaling is enabled |
 | Scaled QP linearization rows | Riccati/KKT search direction |
 | Scaled SOC correction rows | SOC RHS and acceptance metrics |
 | Unscaled objective value | User report |
@@ -189,8 +190,9 @@ enabled:
 
 User-facing state, control, parameter values, and `get_stage_cost()` remain
 unscaled. A final report should always inspect both `primal_inf` and
-`unscaled_primal_inf` when scaling is enabled: the former explains solver
-termination, while the latter explains physical feasibility.
+`unscaled_primal_inf` when scaling is enabled: the former explains the internal
+scaled problem seen by numerical algorithms, while the latter is the raw-model
+feasibility certificate used by termination.
 
 The primal-equivalence contract is numerical, not bitwise: scaled and unscaled
 solves must converge to the same `x/u` within the requested solver tolerances.
@@ -307,9 +309,11 @@ Validation:
 Scaling changes the meaning of tolerances. The termination layer must make this
 explicit.
 
-Recommended contract:
+Implemented contract:
 
-- Internal acceptance uses scaled residuals when scaling is enabled.
+- Globalization and numerical progress logic may use scaled residuals.
+- Strict, acceptable-NMPC, and postsolve quality classification use raw-model
+  residuals and raw public tolerances.
 - `SolverInfo` reports scaled residual summaries and unscaled residual
   summaries.
 - Public tolerance documentation states whether each tolerance is interpreted in
@@ -357,7 +361,7 @@ MiniModel/codegen through `add_residual`.
 Problem scaling is implemented as:
 
 ```cpp
-config.problem_scaling = ProblemScalingMethod::RUIZ_EQUILIBRATION;
+config.problem_scaling = ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
 ```
 
 The current profile is conservative:
@@ -368,11 +372,12 @@ The current profile is conservative:
 - it does not transform state/control/parameter coordinates;
 - it does not rescale the Riccati dynamics recursion.
 
-This is a bounded Ruiz-inspired equilibration profile rather than full
-coordinate equilibration. That choice is deliberate: full variable scaling would
-change `dx/du`, dynamics defects, Riccati feedback gains, SOC corrections,
-restoration, warm-start deltas, and unscaled diagnostics in one patch. That is
-too much semantic surface without a dedicated benchmark proving the need.
+This is objective-plus-constraint QP-data scaling, not Ruiz equilibration. Full
+Ruiz scaling would also apply iterative diagonal variable/coordinate factors and
+would therefore change the internal representation of `dx/du`, dynamics
+Jacobians, Riccati feedback gains, SOC corrections, restoration, warm starts,
+and diagnostics. That separate algorithm needs a dedicated benchmark proving
+the need.
 
 The 2026-05-03 benchmark previously recorded here used per-knot objective
 factors. That implementation changed relative stage/terminal weights, so its
@@ -381,9 +386,8 @@ withdrawn. Performance claims require a fresh replay after the horizon-wide
 equivalence fix, with raw objective, `x/u`, feasibility, status, and timing all
 reported.
 
-`RUIZ_EQUILIBRATION` remains an existing enum name for the composed bounded-row
-plus global-objective profile. It is not full Ruiz coordinate equilibration;
-renaming it is API cleanup, while implementing true coordinate equilibration is
+`OBJECTIVE_CONSTRAINT_SCALING` names the implemented composition directly and
+does not make a Ruiz claim. Implementing true coordinate equilibration remains
 a separate algorithm project.
 
 ## Stage 5: State, Control, And Parameter Coordinate Scaling
@@ -419,7 +423,7 @@ HESSIAN_GERSHGORIN:
 Implemented conservative problem-level profile:
 
 ```text
-RUIZ_EQUILIBRATION:
+OBJECTIVE_CONSTRAINT_SCALING:
     activate ROW_INF_NORM constraint row scaling
     activate HESSIAN_GERSHGORIN objective scaling
     do not transform user variables or Riccati dynamics coordinates

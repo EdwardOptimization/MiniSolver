@@ -104,5 +104,6 @@ Out of scope:
 
 ## Open Gaps
 
-- No open P0 residual-metric coverage gaps. External physical-unit acceptance
-  remains a separate application policy; `unscaled_primal_inf` is diagnostic.
+- No open P0 residual-metric coverage gaps. `unscaled_primal_inf` is the
+  raw-model solver certificate; stricter application safety limits in physical
+  units remain a separate policy.

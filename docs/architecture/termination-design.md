@@ -159,7 +159,8 @@ MiniSolver should distinguish these metrics:
 
 | Metric | Meaning | Used for |
 | --- | --- | --- |
-| `primal_inf` | max dynamics defect and true constraint violation | `OPTIMAL`, `FEASIBLE`, restoration decisions |
+| Raw termination `primal_inf` | max raw-model dynamics defect and true constraint violation; sourced from `max_unscaled_primal_inf` | `OPTIMAL`, `FEASIBLE` |
+| Internal scaled `primal_inf` | active scaled constraint/slack residual plus unscaled dynamics defect | globalization, restoration, diagnostics |
 | `dual_inf` | reduced discrete stationarity / Lagrangian-gradient residual | `OPTIMAL` |
 | `complementarity_inf` | max true complementarity gap, e.g. `s * lambda` and `soft_s * (w - lambda)` | `OPTIMAL` |
 | `barrier_centrality_inf` | max centrality residual `|s * lambda - mu|` | barrier update, debugging, centering diagnostics |
@@ -197,7 +198,7 @@ Cons:
 
 ### Option B: KKT Quality Semantics
 
-`OPTIMAL` requires `primal_inf <= tol_con`, `dual_inf <= tol_dual`, and
+`OPTIMAL` requires raw termination `primal_inf <= tol_con`, `dual_inf <= tol_dual`, and
 `complementarity_inf <= tol_mu`. `mu` remains an internal barrier target.
 
 Pros:
@@ -246,15 +247,16 @@ Implemented:
 - `TerminationProfile::ACCEPTABLE_NMPC` has active primal-only loop exits for
   real-time NMPC:
   - Before the direction solve, a `REUSE_PRIMAL_DUAL` warm start may return
-    `FEASIBLE` when the freshly evaluated primal residual already satisfies
+    `FEASIBLE` when the freshly evaluated raw primal residual already satisfies
     `primal_inf <= tol_con`. This shortcut is intentionally not used for cold
     starts, so a primal-feasible but unoptimized initial rollout still gets at
     least one direction-solve attempt. It is also disabled when a model-update
     callback is installed, because callback-updated objectives, references, or
     local models may require at least one direction solve even if primal
     feasibility is already satisfied.
-  - After an accepted globalization step, MiniSolver refreshes primal feasibility
-    on the accepted trajectory and returns `FEASIBLE` when `primal_inf <= tol_con`.
+  - After an accepted globalization step, MiniSolver refreshes raw primal
+    feasibility on the accepted trajectory and returns `FEASIBLE` when
+    `primal_inf <= tol_con`.
   These exits do not use `feasible_tol_scale`, stale dual residuals, or stale
   complementarity; postsolve still refreshes the final residual snapshot.
 - Residual and cost stagnation monitors are disabled when a model-update callback
@@ -358,7 +360,7 @@ Upgrade triggers:
    - postsolve uses fresh residuals, not stale in-loop metrics.
 
 3. Done: Change `TerminationKernel`:
-   - strict convergence uses `primal_inf`, `dual_inf`, and true
+   - strict convergence uses raw termination `primal_inf`, `dual_inf`, and true
      `complementarity_inf`;
    - centrality residual remains a diagnostic and barrier-update signal;
    - `mu_final` remains the lower bound for barrier scheduling, not a direct

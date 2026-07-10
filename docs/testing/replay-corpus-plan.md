@@ -73,7 +73,7 @@ Current evidence supports:
 
 Current evidence does not yet justify:
 
-- enabling `RUIZ_EQUILIBRATION` or other scaling modes in the default
+- enabling `OBJECTIVE_CONSTRAINT_SCALING` or other scaling modes in the default
   `SolverConfig`;
 - implementing Pareto-frontier filter history;
 - implementing full KKT iterative refinement;

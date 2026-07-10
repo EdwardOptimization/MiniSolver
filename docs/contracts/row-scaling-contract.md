@@ -33,7 +33,7 @@ and Jacobians, unscaled residual reporting, and candidate/SOC consistency.
 | `SCALE/CON-005` | Unscaled hard residual transforms slack contribution by inverse row scale. | `covered` |
 | `SCALE/CON-006` | Unscaled soft residual transforms relaxation terms by inverse row scale consistently for L1, L2, and mixed rows. | `covered` |
 | `SCALE/CON-007` | For row factor `a` and objective factor `c`, internal soft weights are `c*w1/a` and `c*w2/a^2`; zero-weight free-row semantics remain unchanged. | `covered` |
-| `SCALE/CON-008` | Enabling row scaling preserves the converged primal solution for pure L1, pure L2, and mixed soft rows. | `covered` |
+| `SCALE/CON-008` | Enabling row scaling preserves the converged primal solution for hard, pure L1, pure L2, and mixed soft rows. | `covered` |
 
 ## Inputs And Outputs
 
@@ -60,7 +60,7 @@ and Jacobians, unscaled residual reporting, and candidate/SOC consistency.
 | `SCALE/CON-005` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingNormalizesInternalPrimalMetric` | `covered` |
 | `SCALE/CON-006` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.L1SoftUnscaledResidualScalesSharedRelaxation`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.L2SoftUnscaledResidualScalesDualRelaxation`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.MixedSoftUnscaledResidualScalesSharedRelaxation` | `covered` |
 | `SCALE/CON-007` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingTransformsMixedSoftWeightsToPreserveRawPenalty`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.CombinedScalingTransformsMixedSoftWeightsToPreserveRawPenalty` | `covered` |
-| `SCALE/CON-008` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingPreservesPureAndMixedSoftConstraintOptima`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.CombinedScalingPreservesMixedSoftConstraintOptimum` | `covered` |
+| `SCALE/CON-008` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingPreservesHardConstraintPrimalSolution`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingPreservesPureAndMixedSoftConstraintOptima`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.CombinedScalingPreservesMixedSoftConstraintOptimum` | `covered` |
 
 ## Open Gaps
 
