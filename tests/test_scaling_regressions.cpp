@@ -118,6 +118,72 @@ struct LargeObjectiveCurvatureModel {
     }
 };
 
+struct ObjectiveScalingEquivalenceModel {
+    static const int NX = 1;
+    static const int NU = 1;
+    static const int NC = 0;
+    static const int NP = 0;
+
+    static constexpr std::array<const char*, NX> state_names = { "x" };
+    static constexpr std::array<const char*, NU> control_names = { "u" };
+    static constexpr std::array<const char*, NP> param_names = {};
+    static constexpr std::array<double, NC> constraint_weights = {};
+    static constexpr std::array<int, NC> constraint_types = {};
+
+    template <typename T>
+    static MSVec<T, NX> integrate(
+        const MSVec<T, NX>&, const MSVec<T, NU>& u, const MSVec<T, NP>&, double, IntegratorType)
+    {
+        MSVec<T, NX> next;
+        next(0) = u(0);
+        return next;
+    }
+
+    template <typename T>
+    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    {
+        kp.f_resid(0) = kp.u(0);
+        kp.A.setZero();
+        kp.B(0, 0) = T(1.0);
+    }
+
+    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        (void)kp;
+    }
+
+    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.cost = T(0.5) * kp.u(0) * kp.u(0);
+        kp.q.setZero();
+        kp.r(0) = kp.u(0);
+        kp.Q.setZero();
+        kp.R(0, 0) = T(1.0);
+        kp.H.setZero();
+    }
+
+    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        compute_cost_gn(kp);
+    }
+
+    template <typename T> static void compute_terminal_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        const T error = kp.x(0) - T(1.0);
+        kp.cost = T(50.0) * error * error;
+        kp.q(0) = T(100.0) * error;
+        kp.r.setZero();
+        kp.Q(0, 0) = T(100.0);
+        kp.R.setZero();
+        kp.H.setZero();
+    }
+
+    template <typename T> static void compute_terminal_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        compute_terminal_cost_gn(kp);
+    }
+};
+
 struct OverflowObjectiveCurvatureModel {
     static const int NX = 1;
     static const int NU = 1;
@@ -555,11 +621,16 @@ template <bool HasL1, bool HasL2> struct SoftScalingEquivalenceModel {
     }
 };
 
-template <typename Model> double solve_soft_scaling_equivalence(ConstraintScalingMethod scaling)
+template <typename Model>
+double solve_soft_scaling_equivalence(ConstraintScalingMethod constraint_scaling,
+    ObjectiveScalingMethod objective_scaling = ObjectiveScalingMethod::NONE,
+    double objective_scale_max = 1.0)
 {
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
-    config.constraint_scaling = scaling;
+    config.constraint_scaling = constraint_scaling;
+    config.objective_scaling = objective_scaling;
+    config.objective_scale_max = objective_scale_max;
     config.max_iters = 80;
     config.tol_con = 1e-8;
     config.tol_dual = 1e-8;
@@ -578,6 +649,37 @@ template <typename Model> double solve_soft_scaling_equivalence(ConstraintScalin
     double control = 0.0;
     EXPECT_EQ(solver.get_control(0, 0, control), ApiStatus::OK);
     return control;
+}
+
+struct ObjectiveScalingSolution {
+    SolverStatus status = SolverStatus::UNSOLVED;
+    double control = 0.0;
+    double terminal_state = 0.0;
+};
+
+ObjectiveScalingSolution solve_objective_scaling_equivalence(ObjectiveScalingMethod scaling)
+{
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.objective_scaling = scaling;
+    config.max_iters = 30;
+    config.tol_con = 1e-9;
+    config.tol_dual = 1e-9;
+    config.tol_mu = 1e-9;
+
+    MiniSolver<ObjectiveScalingEquivalenceModel, 2> solver(1, Backend::CPU_SERIAL, config);
+    EXPECT_EQ(solver.set_initial_state("x", 0.0), ApiStatus::OK);
+    EXPECT_EQ(solver.set_state_guess(1, 0, 0.0), ApiStatus::OK);
+    EXPECT_EQ(solver.set_control_guess(0, 0, 0.0), ApiStatus::OK);
+
+    ObjectiveScalingSolution solution;
+    solution.status = solver.solve();
+    EXPECT_TRUE(
+        solution.status == SolverStatus::OPTIMAL || solution.status == SolverStatus::FEASIBLE)
+        << status_to_string(solution.status);
+    EXPECT_EQ(solver.get_control(0, 0, solution.control), ApiStatus::OK);
+    EXPECT_EQ(solver.get_state(1, 0, solution.terminal_state), ApiStatus::OK);
+    return solution;
 }
 
 struct ScalingBaselineReport {
@@ -806,6 +908,25 @@ TEST(ScalingRegressionTest, RowScalingTransformsMixedSoftWeightsToPreserveRawPen
     EXPECT_NEAR(kp.l2_weight(0), Model::raw_l2_weight / (0.1 * 0.1), 1e-12);
 }
 
+TEST(ScalingRegressionTest, CombinedScalingTransformsMixedSoftWeightsToPreserveRawPenalty)
+{
+    using Model = SoftScalingEquivalenceModel<true, true>;
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.constraint_scaling = ConstraintScalingMethod::ROW_INF_NORM;
+    config.objective_scaling = ObjectiveScalingMethod::HESSIAN_GERSHGORIN;
+    config.objective_scale_max = 0.5;
+
+    KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
+    kp.set_zero();
+    detail::evaluate_model_stage<Model>(kp, config, 0.1, false, true);
+
+    ASSERT_NEAR(kp.constraint_row_scale(0), 0.1, 1e-12);
+    ASSERT_NEAR(kp.objective_scale, 0.5, 1e-12);
+    EXPECT_NEAR(kp.l1_weight(0), 0.5 * Model::raw_l1_weight / 0.1, 1e-12);
+    EXPECT_NEAR(kp.l2_weight(0), 0.5 * Model::raw_l2_weight / (0.1 * 0.1), 1e-12);
+}
+
 TEST(ScalingRegressionTest, RowScalingPreservesPureAndMixedSoftConstraintOptima)
 {
     const double l1_unscaled
@@ -833,6 +954,30 @@ TEST(ScalingRegressionTest, RowScalingPreservesPureAndMixedSoftConstraintOptima)
     EXPECT_NEAR(l2_scaled, l2_unscaled, 5e-4);
     EXPECT_NEAR(mixed_unscaled, 1.0, 5e-4);
     EXPECT_NEAR(mixed_scaled, mixed_unscaled, 5e-4);
+}
+
+TEST(ScalingRegressionTest, ObjectiveScalingPreservesTrajectoryOptimum)
+{
+    const ObjectiveScalingSolution unscaled
+        = solve_objective_scaling_equivalence(ObjectiveScalingMethod::NONE);
+    const ObjectiveScalingSolution scaled
+        = solve_objective_scaling_equivalence(ObjectiveScalingMethod::HESSIAN_GERSHGORIN);
+
+    constexpr double expected = 100.0 / 101.0;
+    EXPECT_NEAR(unscaled.control, expected, 1e-7);
+    EXPECT_NEAR(scaled.control, unscaled.control, 1e-7);
+    EXPECT_NEAR(scaled.terminal_state, unscaled.terminal_state, 1e-7);
+}
+
+TEST(ScalingRegressionTest, CombinedScalingPreservesMixedSoftConstraintOptimum)
+{
+    using Model = SoftScalingEquivalenceModel<true, true>;
+    const double unscaled = solve_soft_scaling_equivalence<Model>(ConstraintScalingMethod::NONE);
+    const double scaled = solve_soft_scaling_equivalence<Model>(
+        ConstraintScalingMethod::ROW_INF_NORM, ObjectiveScalingMethod::HESSIAN_GERSHGORIN, 0.25);
+
+    EXPECT_NEAR(unscaled, 1.0, 5e-4);
+    EXPECT_NEAR(scaled, unscaled, 5e-4);
 }
 
 TEST(ScalingRegressionTest, AutomaticScalingRejectsInvalidScaleBounds)

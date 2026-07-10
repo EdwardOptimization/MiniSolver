@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -193,6 +194,51 @@ namespace detail {
         kp.Q = kp.Q * scale;
         kp.R = kp.R * scale;
         kp.H = kp.H * scale;
+    }
+
+    template <typename Model, typename TrajArray>
+    void apply_trajectory_objective_scale(
+        TrajArray& traj, int N, const SolverConfig& config, double trajectory_scale)
+    {
+        if (!objective_scaling_active(config)) {
+            return;
+        }
+
+        for (int k = 0; k <= N; ++k) {
+            auto& kp = traj[k];
+            const double ratio = trajectory_scale / kp.objective_scale;
+            kp.cost *= ratio;
+            kp.q = kp.q * ratio;
+            kp.r = kp.r * ratio;
+            kp.Q = kp.Q * ratio;
+            kp.R = kp.R * ratio;
+            kp.H = kp.H * ratio;
+            if constexpr (model_may_have_l1_constraints<Model>()) {
+                kp.l1_weight = kp.l1_weight * ratio;
+            }
+            if constexpr (model_may_have_l2_constraints<Model>()) {
+                kp.l2_weight = kp.l2_weight * ratio;
+            }
+            kp.objective_scale = trajectory_scale;
+        }
+    }
+
+    template <typename Model, typename TrajArray>
+    void normalize_trajectory_objective_scaling(TrajArray& traj, int N, const SolverConfig& config)
+    {
+        if (!objective_scaling_active(config)) {
+            return;
+        }
+
+        double trajectory_scale = traj[0].objective_scale;
+        for (int k = 1; k <= N; ++k) {
+            if (std::isnan(trajectory_scale) || std::isnan(traj[k].objective_scale)) {
+                trajectory_scale = std::numeric_limits<double>::quiet_NaN();
+                break;
+            }
+            trajectory_scale = std::min(trajectory_scale, traj[k].objective_scale);
+        }
+        apply_trajectory_objective_scale<Model>(traj, N, config, trajectory_scale);
     }
 
     template <typename Knot>

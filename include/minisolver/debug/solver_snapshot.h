@@ -672,6 +672,7 @@ public:
             detail::evaluate_model_stage<Model>(
                 traj[k], solver.config, current_dt, k == snapshot.N);
         }
+        detail::normalize_trajectory_objective_scaling<Model>(traj, snapshot.N, solver.config);
 
         return result(SnapshotStatus::OK);
     }

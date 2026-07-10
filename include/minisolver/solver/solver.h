@@ -962,12 +962,16 @@ private:
         const double mu_eval = summary.barrier_mu;
         double total_gap = 0.0;
         int total_gap_dim = 0;
+        const double objective_scale = traj[0].objective_scale;
 
         for (int k = 0; k <= N; ++k) {
             double current_dt = (k < N) ? dt_traj[k] : 0.0;
 
             detail::evaluate_model_stage<Model>(traj[k], config, current_dt, k == N);
+        }
+        detail::apply_trajectory_objective_scale<Model>(traj, N, config, objective_scale);
 
+        for (int k = 0; k <= N; ++k) {
             for (int i = 0; i < NC; ++i) {
                 const double s = traj[k].s(i);
                 const double lam = traj[k].lam(i);
@@ -1659,12 +1663,14 @@ private:
         context_.solve.reg = config.restoration_reg;
 
         auto& traj = trajectory.active();
+        const double objective_scale = traj[0].objective_scale;
         bool success = false;
-        auto refresh_trajectory_model = [this, &traj]() {
+        auto refresh_trajectory_model = [this, &traj, objective_scale]() {
             for (int k = 0; k <= N; ++k) {
                 double current_dt = (k < N) ? dt_traj[k] : 0.0;
                 detail::evaluate_model_stage<Model>(traj[k], config, current_dt, k == N);
             }
+            detail::apply_trajectory_objective_scale<Model>(traj, N, config, objective_scale);
         };
 
         refresh_trajectory_model();
@@ -1674,7 +1680,10 @@ private:
             for (int k = 0; k <= N; ++k) {
                 double current_dt = (k < N) ? dt_traj[k] : 0.0;
                 detail::evaluate_model_stage<Model>(traj[k], config, current_dt, k == N);
+            }
+            detail::apply_trajectory_objective_scale<Model>(traj, N, config, objective_scale);
 
+            for (int k = 0; k <= N; ++k) {
                 traj[k].Q.setIdentity();
                 traj[k].q.setZero();
                 traj[k].H.setZero();
@@ -2227,13 +2236,23 @@ private:
         }
     }
 
-    void initialize_primal_dual_from_model_()
+    void evaluate_presolve_model_()
     {
         auto& traj = trajectory.active();
         for (int k = 0; k <= N; ++k) {
             double current_dt = (k < N) ? dt_traj[k] : 0.0;
             detail::evaluate_model_stage<Model>(traj[k], config, current_dt, k == N, true);
+        }
+        detail::normalize_trajectory_objective_scaling<Model>(traj, N, config);
+    }
 
+    void initialize_primal_dual_from_model_(bool model_is_current)
+    {
+        auto& traj = trajectory.active();
+        if (!model_is_current) {
+            evaluate_presolve_model_();
+        }
+        for (int k = 0; k <= N; ++k) {
             for (int i = 0; i < NC; ++i) {
                 detail::InitializationKernel::initialize_constraint_primal_dual<Model>(
                     traj[k], i, context_.solve.mu, config);
@@ -2243,13 +2262,18 @@ private:
 
     void presolve()
     {
-        refresh_soft_constraint_weights_for_active_();
+        const bool model_is_current = detail::objective_scaling_active(config);
+        if (model_is_current) {
+            evaluate_presolve_model_();
+        } else {
+            refresh_soft_constraint_weights_for_active_();
+        }
         const bool initialize_primal_dual = should_initialize_primal_dual_();
 
         reset_solve_runtime_state_(!initialize_primal_dual);
 
         if (initialize_primal_dual) {
-            initialize_primal_dual_from_model_();
+            initialize_primal_dual_from_model_(model_is_current);
         }
 
         print_iteration_log(0.0, true);
@@ -2265,12 +2289,16 @@ private:
         residuals.barrier_mu = context_.solve.mu;
         const double mu_eval = residuals.barrier_mu;
         residuals.max_dual_inf = std::numeric_limits<double>::infinity();
+        const double objective_scale = traj[0].objective_scale;
 
         for (int k = 0; k <= N; ++k) {
             double current_dt = (k < N) ? dt_traj[k] : 0.0;
 
             detail::evaluate_model_stage<Model>(traj[k], config, current_dt, k == N);
+        }
+        detail::apply_trajectory_objective_scale<Model>(traj, N, config, objective_scale);
 
+        for (int k = 0; k <= N; ++k) {
             // 2. Check model and primal-dual data used by postsolve metrics.
             if (!MatOps::is_finite_scalar(traj[k].cost)
                 || !MatOps::is_finite_scalar(traj[k].cost_unscaled)

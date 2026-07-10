@@ -119,6 +119,8 @@ public:
                 detail::evaluate_model_stage<Model>(candidate[k], config, current_dt, k == N);
             }
         }
+        detail::apply_trajectory_objective_scale<Model>(
+            candidate, N, config, active[0].objective_scale);
 
         trajectory.swap();
         return LineSearchResult(alpha);
@@ -359,6 +361,8 @@ class MeritLineSearch : public LineSearchStrategy<Model, MAX_N> {
                 }
             }
         }
+        detail::apply_trajectory_objective_scale<Model>(
+            candidate, N, config, active[0].objective_scale);
     }
 
 public:
@@ -794,6 +798,8 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
             const double current_dt = (k < N) ? dt_traj[k] : 0.0;
             detail::evaluate_model_stage<Model>(candidate[k], config, current_dt, k == N);
         }
+        detail::apply_trajectory_objective_scale<Model>(
+            candidate, N, config, active[0].objective_scale);
 
         const auto m_soc = compute_metrics(candidate, N, mu, config);
         if (!finite_metrics(m_soc)) {
@@ -903,6 +909,8 @@ public:
                     }
                 }
             }
+            detail::apply_trajectory_objective_scale<Model>(
+                candidate, N, config, active[0].objective_scale);
 
             auto m_alpha = compute_metrics(candidate, N, mu, config);
             if (!finite_metrics(m_alpha)) {
