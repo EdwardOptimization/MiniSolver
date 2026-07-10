@@ -1,5 +1,6 @@
 #pragma once
 
+#include "minisolver/core/error_policy.h"
 #include "minisolver/core/model_traits.h"
 #include "minisolver/core/solver_options.h"
 #include "minisolver/core/types.h"
@@ -8,7 +9,6 @@
 #include "minisolver/matrix/matrix_defs.h"
 
 #include <limits>
-#include <stdexcept>
 #include <type_traits>
 
 namespace minisolver {
@@ -74,7 +74,8 @@ public:
             compute_gauss_legendre_2(kp, dt, config);
             break;
         default:
-            throw std::invalid_argument("ImplicitIntegrator received unsupported integrator type");
+            detail::reject_invalid_argument(
+                "ImplicitIntegrator received unsupported integrator type");
         }
     }
 
@@ -148,7 +149,8 @@ public:
                 return invalid_state();
             }
         } else {
-            throw std::invalid_argument("ImplicitIntegrator received unsupported integrator type");
+            detail::reject_invalid_argument(
+                "ImplicitIntegrator received unsupported integrator type");
         }
         return z;
     }
@@ -414,8 +416,7 @@ namespace detail {
         if constexpr (has_generated_integrator_v<Model>) {
             if (Model::generated_integrator == IntegratorType::DISCRETE
                 && type != IntegratorType::DISCRETE) {
-                throw std::invalid_argument(
-                    "Next(state) dynamics require IntegratorType::DISCRETE");
+                reject_invalid_argument("Next(state) dynamics require IntegratorType::DISCRETE");
             }
         }
         if (is_implicit_integrator(type)) {
@@ -423,7 +424,7 @@ namespace detail {
                 ImplicitIntegrator<Model>::compute_dynamics(kp, type, dt, newton_config);
                 return;
             } else {
-                throw std::invalid_argument(
+                reject_invalid_argument(
                     "Implicit integrator requires Model::dynamics_continuous()");
             }
         }
@@ -438,15 +439,14 @@ namespace detail {
         if constexpr (has_generated_integrator_v<Model>) {
             if (Model::generated_integrator == IntegratorType::DISCRETE
                 && type != IntegratorType::DISCRETE) {
-                throw std::invalid_argument(
-                    "Next(state) dynamics require IntegratorType::DISCRETE");
+                reject_invalid_argument("Next(state) dynamics require IntegratorType::DISCRETE");
             }
         }
         if (is_implicit_integrator(type)) {
             if constexpr (has_dynamics_continuous_v<Model, double>) {
                 return ImplicitIntegrator<Model>::integrate(x, u, p, dt, type, newton_config);
             } else {
-                throw std::invalid_argument(
+                reject_invalid_argument(
                     "Implicit integrator requires Model::dynamics_continuous()");
             }
         }

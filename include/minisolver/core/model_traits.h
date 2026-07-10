@@ -39,6 +39,17 @@ namespace detail {
         }
     }
 
+    template <typename Model> bool model_integrator_family_compatible(IntegratorType integrator)
+    {
+        if constexpr (has_generated_integrator_v<Model>) {
+            const bool model_is_discrete = Model::generated_integrator == IntegratorType::DISCRETE;
+            const bool requested_is_discrete = integrator == IntegratorType::DISCRETE;
+            return model_is_discrete == requested_is_discrete;
+        } else {
+            return true;
+        }
+    }
+
     inline bool constraint_row_scaling_active(const SolverConfig& config)
     {
         return config.constraint_scaling == ConstraintScalingMethod::ROW_INF_NORM

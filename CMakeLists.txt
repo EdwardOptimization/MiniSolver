@@ -4,6 +4,9 @@ project(MiniSolver LANGUAGES CXX C)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+option(MINISOLVER_EMBEDDED_PROFILE
+    "Build the constrained MiniMatrix/no-exceptions/no-RTTI/no-stream profile" OFF)
+
 # =============================================================
 # Linear Algebra Backend Selection
 # =============================================================
@@ -11,6 +14,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Default is Eigen. If both are enabled, CustomMatrix takes precedence (matches matrix_defs.h).
 option(USE_EIGEN "Use Eigen backend for linear algebra" ON)
 option(USE_CUSTOM_MATRIX "Use custom MiniMatrix backend for linear algebra" OFF)
+
+if(MINISOLVER_EMBEDDED_PROFILE)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        message(FATAL_ERROR
+            "MINISOLVER_EMBEDDED_PROFILE currently requires a GNU or Clang C++ compiler")
+    endif()
+    set(USE_CUSTOM_MATRIX ON CACHE BOOL "Use custom MiniMatrix backend for linear algebra" FORCE)
+    set(USE_EIGEN OFF CACHE BOOL "Use Eigen backend for linear algebra" FORCE)
+endif()
 set(MINISOLVER_MATRIX_STATIC_UNROLL_MAX_WORK 256 CACHE STRING
     "Maximum scalar work count for generic MiniMatrix static unrolling")
 set(MINISOLVER_LDLT_FACTOR_UNROLL_OUTER_MAX_N 4 CACHE STRING
@@ -37,10 +49,26 @@ endif()
 
 option(MINISOLVER_ENABLE_FAST_MATH "Enable -ffast-math for benchmark builds" OFF)
 option(MINISOLVER_ENABLE_NATIVE_ARCH "Enable -march=native for local benchmark builds" OFF)
-option(MINISOLVER_BUILD_TESTS "Build MiniSolver tests" ON)
+if(MINISOLVER_EMBEDDED_PROFILE)
+    set(MINISOLVER_BUILD_TESTS_DEFAULT OFF)
+else()
+    set(MINISOLVER_BUILD_TESTS_DEFAULT ON)
+endif()
+option(MINISOLVER_BUILD_TESTS "Build MiniSolver tests" ${MINISOLVER_BUILD_TESTS_DEFAULT})
 option(MINISOLVER_BUILD_EXAMPLES "Build MiniSolver examples" ON)
 option(MINISOLVER_BUILD_TOOLS "Build MiniSolver tools and local benchmarks" ON)
 option(MINISOLVER_FETCH_DEPS "Fetch missing third-party dependencies during configure" ON)
+
+if(MINISOLVER_EMBEDDED_PROFILE)
+    set(MINISOLVER_BUILD_EXAMPLES OFF CACHE BOOL "Build MiniSolver examples" FORCE)
+    set(MINISOLVER_BUILD_TOOLS OFF CACHE BOOL "Build MiniSolver tools and local benchmarks" FORCE)
+    set(MINISOLVER_FETCH_DEPS OFF CACHE BOOL "Fetch missing third-party dependencies" FORCE)
+endif()
+
+set(MINISOLVER_BUILD_HOST_TESTS ${MINISOLVER_BUILD_TESTS})
+if(MINISOLVER_EMBEDDED_PROFILE)
+    set(MINISOLVER_BUILD_HOST_TESTS OFF)
+endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-O3 -Wall -Wextra)
@@ -157,7 +185,7 @@ if(MINISOLVER_NEEDS_EIGEN)
     endif()
 endif()
 
-if(MINISOLVER_BUILD_TESTS)
+if(MINISOLVER_BUILD_HOST_TESTS)
     # --- 2. GoogleTest Dependency Handling ---
     set(GTEST_URL "https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip")
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
@@ -236,6 +264,49 @@ target_compile_definitions(minisolver_lib INTERFACE
     MINISOLVER_LDLT_FACTOR_UNROLL_INNER_MAX_N=${MINISOLVER_LDLT_FACTOR_UNROLL_INNER_MAX_N}
 )
 
+if(MINISOLVER_EMBEDDED_PROFILE)
+    target_compile_definitions(minisolver_lib INTERFACE
+        MINISOLVER_EMBEDDED_PROFILE=1
+        MINISOLVER_NO_EXCEPTIONS=1
+        MINISOLVER_NO_IOSTREAM=1
+        MINISOLVER_LOG_LEVEL=0
+    )
+    target_compile_options(minisolver_lib INTERFACE -fno-exceptions -fno-rtti)
+endif()
+
+if(MINISOLVER_EMBEDDED_PROFILE AND MINISOLVER_BUILD_TESTS)
+    add_executable(minisolver_embedded_smoke tests/embedded/embedded_smoke.cpp)
+    add_executable(minisolver_embedded_invalid_constructor
+        tests/embedded/invalid_constructor.cpp)
+    foreach(target
+            minisolver_embedded_smoke
+            minisolver_embedded_invalid_constructor)
+        target_include_directories(${target} BEFORE PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded/poison_stdlib
+            ${CMAKE_CURRENT_SOURCE_DIR}/examples/01_car_tutorial/generated
+        )
+        target_link_libraries(${target} PRIVATE minisolver_lib)
+        target_compile_options(${target} PRIVATE -Werror)
+    endforeach()
+    enable_testing()
+    add_test(NAME embedded_smoke COMMAND minisolver_embedded_smoke)
+    add_test(NAME embedded_invalid_horizon_fails_fast
+        COMMAND ${CMAKE_COMMAND}
+            -DPROGRAM=$<TARGET_FILE:minisolver_embedded_invalid_constructor>
+            -DCASE=horizon
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded/expect_process_failure.cmake)
+    add_test(NAME embedded_invalid_config_fails_fast
+        COMMAND ${CMAKE_COMMAND}
+            -DPROGRAM=$<TARGET_FILE:minisolver_embedded_invalid_constructor>
+            -DCASE=config
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded/expect_process_failure.cmake)
+    add_test(NAME embedded_invalid_integrator_fails_fast
+        COMMAND ${CMAKE_COMMAND}
+            -DPROGRAM=$<TARGET_FILE:minisolver_embedded_invalid_constructor>
+            -DCASE=integrator
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded/expect_process_failure.cmake)
+endif()
+
 if(TARGET gpu_backend)
     target_link_libraries(minisolver_lib INTERFACE gpu_backend)
 endif()
@@ -302,10 +373,10 @@ if(MINISOLVER_BUILD_TOOLS)
 endif()
 
 # --- Unit Tests ---
-if(MINISOLVER_BUILD_TESTS)
+if(MINISOLVER_BUILD_HOST_TESTS)
     enable_testing()
 endif()
-if(MINISOLVER_BUILD_TESTS OR MINISOLVER_BUILD_TOOLS)
+if(MINISOLVER_BUILD_HOST_TESTS OR MINISOLVER_BUILD_TOOLS)
     if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.12")
         if(DEFINED ENV{VIRTUAL_ENV} OR DEFINED ENV{CONDA_PREFIX})
             set(Python3_FIND_VIRTUALENV FIRST)
@@ -322,7 +393,7 @@ if(MINISOLVER_BUILD_TESTS OR MINISOLVER_BUILD_TOOLS)
     endif()
 endif()
 
-if(MINISOLVER_BUILD_TESTS)
+if(MINISOLVER_BUILD_HOST_TESTS)
     function(add_minisolver_python_test test_name source_file)
         add_test(
             NAME ${test_name}
@@ -343,7 +414,7 @@ if(MINISOLVER_BUILD_TESTS)
         test_paired_realtime_runner tests/test_paired_realtime_runner.py)
 endif()
 
-if(MINISOLVER_BUILD_TESTS OR MINISOLVER_BUILD_TOOLS)
+if(MINISOLVER_BUILD_HOST_TESTS OR MINISOLVER_BUILD_TOOLS)
     set(TEST_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated_tests")
     set(KINEMATIC_BICYCLE_TEST_MODEL "${TEST_GENERATED_DIR}/kinematicbicycleregressionmodel.h")
     set(DOUBLE_INTEGRATOR_3D_TEST_MODEL "${TEST_GENERATED_DIR}/doubleintegrator3dregressionmodel.h")
@@ -403,7 +474,7 @@ if(MINISOLVER_BUILD_TESTS OR MINISOLVER_BUILD_TOOLS)
     )
 endif()
 
-if(MINISOLVER_BUILD_TESTS)
+if(MINISOLVER_BUILD_HOST_TESTS)
     function(add_minisolver_test test_name source_file)
         add_executable(${test_name} ${source_file})
         # Link GTest main
@@ -476,7 +547,7 @@ if(MINISOLVER_BUILD_TOOLS)
     add_minisolver_bench(scaling_bench tools/scaling_bench.cpp)
 endif()
 
-if(MINISOLVER_BUILD_TESTS)
+if(MINISOLVER_BUILD_HOST_TESTS)
 add_executable(test_asset_regressions
     tests/test_asset_regressions.cpp
     ${KINEMATIC_BICYCLE_TEST_MODEL}

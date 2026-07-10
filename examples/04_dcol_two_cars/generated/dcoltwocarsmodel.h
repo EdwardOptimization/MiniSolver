@@ -1,13 +1,12 @@
 #pragma once
+#include "minisolver/core/error_policy.h"
 #include "minisolver/core/types.h"
 #include "minisolver/core/solver_options.h"
 #include "minisolver/matrix/matrix_defs.h"
 #include "minisolver/integrator/numerical_jacobian.h"
 #include <cstdint>
 #include <cmath>
-#include <string>
 #include <array>
-#include <stdexcept>
 
 namespace minisolver {
 
@@ -28,7 +27,7 @@ struct DcolTwoCarsModel {
     static constexpr bool any_l2_constraints = false;
 
 
-    // --- Name Arrays (for Map Construction) ---
+    // --- Name Arrays ---
     static constexpr std::array<const char*, NX> state_names = {
         "x1",
         "y1",
@@ -190,7 +189,7 @@ struct DcolTwoCarsModel {
             case IntegratorType::EULER_IMPLICIT:
             case IntegratorType::GAUSS_LEGENDRE_2:
             case IntegratorType::GAUSS_LEGENDRE_4:
-                throw std::invalid_argument(
+                detail::reject_invalid_argument(
                     "Implicit integrators require minisolver::detail::dispatch_integrate");
 
             case IntegratorType::RUNGE_KUTTA_4:
@@ -203,9 +202,10 @@ struct DcolTwoCarsModel {
             }
 
             case IntegratorType::DISCRETE:
-                throw std::invalid_argument("DISCRETE integrator requires Next(state) dynamics");
+                detail::reject_invalid_argument(
+                    "DISCRETE integrator requires Next(state) dynamics");
         }
-        throw std::invalid_argument("Unsupported integrator type");
+        detail::reject_invalid_argument("Unsupported integrator type");
 
     }
 
@@ -435,11 +435,11 @@ struct DcolTwoCarsModel {
             case IntegratorType::EULER_IMPLICIT:
             case IntegratorType::GAUSS_LEGENDRE_2:
             case IntegratorType::GAUSS_LEGENDRE_4:
-                throw std::invalid_argument("Implicit integrators require minisolver::detail::dispatch_compute_dynamics");
+                detail::reject_invalid_argument("Implicit integrators require minisolver::detail::dispatch_compute_dynamics");
             case IntegratorType::DISCRETE:
-                throw std::invalid_argument("DISCRETE integrator requires Next(state) dynamics");
+                detail::reject_invalid_argument("DISCRETE integrator requires Next(state) dynamics");
         }
-        throw std::invalid_argument("Unsupported integrator type");
+        detail::reject_invalid_argument("Unsupported integrator type");
     }
 
     // --- 1.5 Update Soft Constraint Weights ---

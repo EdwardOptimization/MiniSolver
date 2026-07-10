@@ -1,8 +1,24 @@
 #pragma once
 
+#define MLOG_LEVEL_NONE 0
+#define MLOG_LEVEL_ERROR 1
+#define MLOG_LEVEL_WARN 2
+#define MLOG_LEVEL_INFO 3
+#define MLOG_LEVEL_DEBUG 4
+
+#ifndef MINISOLVER_LOG_LEVEL
+#define MINISOLVER_LOG_LEVEL MLOG_LEVEL_INFO
+#endif
+
+#if defined(MINISOLVER_NO_IOSTREAM) && MINISOLVER_LOG_LEVEL != MLOG_LEVEL_NONE
+#error "MINISOLVER_NO_IOSTREAM requires MINISOLVER_LOG_LEVEL=0"
+#endif
+
+#if !defined(MINISOLVER_NO_IOSTREAM)
 #include <iostream>
 #include <sstream>
 #include <string>
+#endif
 
 namespace minisolver {
 
@@ -63,6 +79,15 @@ inline const char* log_level_color(LogLevel level)
     }
 }
 
+#if defined(MINISOLVER_NO_IOSTREAM)
+inline void log_message(LogLevel level, const char* message)
+{
+    const LoggerConfig config = get_logger_config();
+    if (config.callback) {
+        config.callback(level, message, config.user);
+    }
+}
+#else
 inline void log_message(LogLevel level, const std::string& message)
 {
     const LoggerConfig config = get_logger_config();
@@ -80,20 +105,9 @@ inline void log_message(LogLevel level, const std::string& message)
 
     out << '[' << log_level_label(level) << "] " << message << '\n';
 }
+#endif
 
 } // namespace minisolver
-
-// Log Levels
-#define MLOG_LEVEL_NONE 0
-#define MLOG_LEVEL_ERROR 1
-#define MLOG_LEVEL_WARN 2
-#define MLOG_LEVEL_INFO 3
-#define MLOG_LEVEL_DEBUG 4
-
-// Default Level: INFO if not defined
-#ifndef MINISOLVER_LOG_LEVEL
-#define MINISOLVER_LOG_LEVEL MLOG_LEVEL_INFO
-#endif
 
 // Log Macros using stream syntax.
 // Usage: MLOG_INFO("Value: " << x << " iterations");

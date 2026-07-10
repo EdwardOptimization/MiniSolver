@@ -2,17 +2,16 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <iostream>
 #include <memory>
 #include <utility>
 
 #include "minisolver/algorithms/linear_solver.h"
 #include "minisolver/algorithms/model_evaluation.h"
-#include "minisolver/core/logger.h" // [NEW] Needed for MLOG_DEBUG
+#include "minisolver/core/logger.h"
 #include "minisolver/core/solver_options.h"
 #include "minisolver/core/trajectory.h"
 #include "minisolver/core/types.h"
-#include "minisolver/solver/line_search_utils.h" // [NEW] Needed for fraction_to_boundary_rule
+#include "minisolver/solver/line_search_utils.h"
 
 namespace minisolver {
 

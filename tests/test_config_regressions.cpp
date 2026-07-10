@@ -8,6 +8,14 @@ template <typename T, typename = void> struct HasTolGradMember : std::false_type
 template <typename T>
 struct HasTolGradMember<T, decltype((void)std::declval<T&>().tol_grad, void())> : std::true_type {
 };
+
+struct ContinuousGeneratedModel : BugTestModel {
+    static constexpr IntegratorType generated_integrator = IntegratorType::RUNGE_KUTTA_4;
+};
+
+struct DiscreteGeneratedModel : BugTestModel {
+    static constexpr IntegratorType generated_integrator = IntegratorType::DISCRETE;
+};
 } // namespace
 
 TEST(ConfigRegressionTest, SolverConfigDoesNotExposeDeadTolGrad)
@@ -261,6 +269,39 @@ TEST(ConfigRegressionTest, SetConfigRejectsInvalidConfigWithoutMutation)
     invalid.reg_scale_down = 1.0;
     EXPECT_EQ(solver.set_config(invalid), ApiStatus::InvalidArgument);
     EXPECT_GT(solver.get_config().reg_scale_down, 1.0);
+}
+
+TEST(ConfigRegressionTest, GeneratedModelRejectsIncompatibleIntegratorFamilyAtConfigBoundary)
+{
+    SolverConfig continuous_config;
+    continuous_config.print_level = PrintLevel::NONE;
+
+    SolverConfig invalid_continuous = continuous_config;
+    invalid_continuous.integrator = IntegratorType::DISCRETE;
+    EXPECT_THROW(
+        (MiniSolver<ContinuousGeneratedModel, 10>(3, Backend::CPU_SERIAL, invalid_continuous)),
+        std::invalid_argument);
+
+    MiniSolver<ContinuousGeneratedModel, 10> continuous_solver(
+        3, Backend::CPU_SERIAL, continuous_config);
+    SolverConfig alternate_continuous = continuous_solver.get_config();
+    alternate_continuous.integrator = IntegratorType::RUNGE_KUTTA_2;
+    EXPECT_EQ(continuous_solver.set_config(alternate_continuous), ApiStatus::OK);
+
+    invalid_continuous = continuous_solver.get_config();
+    invalid_continuous.integrator = IntegratorType::DISCRETE;
+    EXPECT_EQ(continuous_solver.set_config(invalid_continuous), ApiStatus::InvalidArgument);
+    EXPECT_EQ(continuous_solver.get_config().integrator, IntegratorType::RUNGE_KUTTA_2);
+
+    SolverConfig discrete_config;
+    discrete_config.print_level = PrintLevel::NONE;
+    discrete_config.integrator = IntegratorType::DISCRETE;
+    MiniSolver<DiscreteGeneratedModel, 10> discrete_solver(3, Backend::CPU_SERIAL, discrete_config);
+
+    SolverConfig invalid_discrete = discrete_solver.get_config();
+    invalid_discrete.integrator = IntegratorType::RUNGE_KUTTA_4;
+    EXPECT_EQ(discrete_solver.set_config(invalid_discrete), ApiStatus::InvalidArgument);
+    EXPECT_EQ(discrete_solver.get_config().integrator, IntegratorType::DISCRETE);
 }
 
 TEST(ConfigRegressionTest, SetConfigRejectsInvalidGlobalizationParameters)

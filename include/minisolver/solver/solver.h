@@ -1,20 +1,22 @@
 #pragma once
 #include <algorithm>
-#include <chrono>
 #include <cmath>
-#include <iomanip>
-#include <iostream>
 #include <limits>
-#include <map>
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <type_traits>
-#include <unordered_map>
 #include <vector>
+
+#if !defined(MINISOLVER_NO_IOSTREAM)
+#include <chrono>
+#include <iomanip>
+#include <map>
+#include <sstream>
+#endif
 
 #include "minisolver/core/config_validation.h"
 #include "minisolver/core/constraint_semantics.h"
+#include "minisolver/core/error_policy.h"
 #include "minisolver/core/logger.h"
 #include "minisolver/core/model_traits.h"
 #include "minisolver/core/solver_context.h"
@@ -46,6 +48,18 @@ namespace test {
     template <typename, int> struct SolverInternalAccess;
 }
 
+#if defined(MINISOLVER_NO_IOSTREAM)
+class SolverTimer {
+public:
+    bool enabled = false;
+
+    void start(const char*) { }
+    void stop() { }
+    void reset() { }
+    void print() { }
+    double elapsed_ms(const std::string&) const { return 0.0; }
+};
+#else
 class SolverTimer {
 public:
     using Clock = std::chrono::steady_clock;
@@ -95,7 +109,14 @@ public:
         ss << "-----------------------------";
         MLOG_INFO(ss.str());
     }
+
+    double elapsed_ms(const std::string& name) const
+    {
+        auto it = times.find(name);
+        return it != times.end() ? it->second : 0.0;
+    }
 };
+#endif
 
 template <typename Model, int _MAX_N> class MiniSolver {
 public:
@@ -120,8 +141,9 @@ public:
     {
         // Constructor has an explicit backend argument; keep it as the source of truth.
         config.backend = b;
-        if (detail::validate_solver_config(config) != ApiStatus::OK) {
-            throw std::invalid_argument("MiniSolver constructed with invalid SolverConfig");
+        if (detail::validate_solver_config(config) != ApiStatus::OK
+            || !detail::model_integrator_family_compatible<Model>(config.integrator)) {
+            detail::reject_invalid_argument("MiniSolver constructed with invalid SolverConfig");
         }
         context_.reset_algorithmic(config.mu_init, config.reg_init);
 
@@ -134,17 +156,6 @@ public:
         // again once on the first call at the new size.
         if (conf.max_iters > 0) {
             alpha_log_.reserve(static_cast<size_t>(conf.max_iters));
-        }
-
-        // Initialize Maps
-        for (int i = 0; i < NX; ++i) {
-            state_map[Model::state_names[i]] = i;
-        }
-        for (int i = 0; i < NU; ++i) {
-            control_map[Model::control_names[i]] = i;
-        }
-        for (int i = 0; i < NP; ++i) {
-            param_map[Model::param_names[i]] = i;
         }
     }
 
@@ -177,27 +188,30 @@ public:
 
     int get_state_idx(const std::string& name) const
     {
-        auto it = state_map.find(name);
-        if (it != state_map.end()) {
-            return it->second;
+        for (int i = 0; i < NX; ++i) {
+            if (name == Model::state_names[i]) {
+                return i;
+            }
         }
         return -1;
     }
 
     int get_control_idx(const std::string& name) const
     {
-        auto it = control_map.find(name);
-        if (it != control_map.end()) {
-            return it->second;
+        for (int i = 0; i < NU; ++i) {
+            if (name == Model::control_names[i]) {
+                return i;
+            }
         }
         return -1;
     }
 
     int get_param_idx(const std::string& name) const
     {
-        auto it = param_map.find(name);
-        if (it != param_map.end()) {
-            return it->second;
+        for (int i = 0; i < NP; ++i) {
+            if (name == Model::param_names[i]) {
+                return i;
+            }
         }
         return -1;
     }
@@ -240,6 +254,9 @@ public:
         const ApiStatus validation = detail::validate_solver_config(candidate);
         if (validation != ApiStatus::OK) {
             return validation;
+        }
+        if (!detail::model_integrator_family_compatible<Model>(candidate.integrator)) {
+            return ApiStatus::InvalidArgument;
         }
         const bool previous_scaling_active = detail::objective_scaling_active(config)
             || detail::constraint_row_scaling_active(config);
@@ -285,11 +302,7 @@ public:
         return ApiStatus::OK;
     }
 
-    double get_profile_time_ms(const std::string& name) const
-    {
-        auto it = timer.times.find(name);
-        return it != timer.times.end() ? it->second : 0.0;
-    }
+    double get_profile_time_ms(const std::string& name) const { return timer.elapsed_ms(name); }
 
     // --- High-Level API ---
 
@@ -779,6 +792,9 @@ private:
         const ApiStatus validation = detail::validate_solver_config(restored_config);
         if (validation != ApiStatus::OK) {
             return validation;
+        }
+        if (!detail::model_integrator_family_compatible<Model>(restored_config.integrator)) {
+            return ApiStatus::InvalidArgument;
         }
         const bool previous_scaling_active = detail::objective_scaling_active(config)
             || detail::constraint_row_scaling_active(config);
@@ -1520,11 +1536,7 @@ private:
 
     void print_iteration_log(double alpha, bool header = false)
     {
-// Use MLOG_INFO instead of std::cout, respecting the log level.
-// We can check MINISOLVER_LOG_LEVEL against MLOG_LEVEL_INFO to avoid formatting cost if disabled.
-#if MINISOLVER_LOG_LEVEL < MLOG_LEVEL_INFO
-        return;
-#endif
+#if MINISOLVER_LOG_LEVEL >= MLOG_LEVEL_INFO && !defined(MINISOLVER_NO_IOSTREAM)
 
         if (config.print_level < PrintLevel::ITER) {
             return;
@@ -1591,6 +1603,10 @@ private:
             ss << std::scientific << std::setprecision(2) << std::setw(12) << min_slack;
         }
         MLOG_INFO(ss.str());
+#else
+        (void)alpha;
+        (void)header;
+#endif
     }
 
     bool has_nans(const typename TrajectoryType::TrajArray& t) const
@@ -2040,6 +2056,9 @@ private:
     LoopExitDecision should_exit_after_step_result_(
         const IterationResult& step_result, int iter) const
     {
+#if MINISOLVER_LOG_LEVEL < MLOG_LEVEL_INFO
+        (void)iter;
+#endif
         LoopExitDecision decision;
         const SolverStatus step_stat = step_result.status;
 
@@ -2442,11 +2461,13 @@ private:
             return SolverStatus::OPTIMAL;
         }
         if (quality_status == SolverStatus::FEASIBLE) {
+#if MINISOLVER_LOG_LEVEL >= MLOG_LEVEL_INFO
             if (config.print_level >= PrintLevel::INFO) {
                 const double feasible_bound = config.tol_con * config.feasible_tol_scale;
                 MLOG_INFO("Result: FEASIBLE (Viol: " << residuals.max_primal_inf
                                                      << " <= " << feasible_bound << ")");
             }
+#endif
             return SolverStatus::FEASIBLE;
         }
         return SolverStatus::UNSOLVED;
@@ -2533,11 +2554,13 @@ private:
             final_reason = reason_for_loop_status_(final_status);
         }
         record_postsolve_info_(final_status, loop_status, final_reason, residuals);
+#if MINISOLVER_LOG_LEVEL >= MLOG_LEVEL_WARN
         if (config.print_level >= PrintLevel::WARN) {
             const double feasible_bound = config.tol_con * config.feasible_tol_scale;
             MLOG_WARN("Result: " << status_to_string(final_status) << " (Viol: "
                                  << residuals.max_primal_inf << " > " << feasible_bound << ")");
         }
+#endif
         return final_status;
     }
 
@@ -2741,15 +2764,10 @@ private:
     static int validate_horizon_or_throw_(int horizon)
     {
         if (horizon < 0 || horizon > MAX_N) {
-            throw std::invalid_argument("MiniSolver horizon outside [0, MAX_N]");
+            detail::reject_invalid_argument("MiniSolver horizon outside [0, MAX_N]");
         }
         return horizon;
     }
-
-    // Lookup Maps
-    std::unordered_map<std::string, int> state_map;
-    std::unordered_map<std::string, int> control_map;
-    std::unordered_map<std::string, int> param_map;
 
     // Components
     // Pass Model type to RiccatiSolver for static constraint info access

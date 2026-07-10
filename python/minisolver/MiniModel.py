@@ -1563,7 +1563,7 @@ class OptimalControlModel:
             case IntegratorType::EULER_IMPLICIT:
             case IntegratorType::GAUSS_LEGENDRE_2:
             case IntegratorType::GAUSS_LEGENDRE_4:
-                throw std::invalid_argument(
+                detail::reject_invalid_argument(
                     "Implicit integrators require minisolver::detail::dispatch_integrate");
 
             case IntegratorType::RUNGE_KUTTA_4:
@@ -1576,14 +1576,15 @@ class OptimalControlModel:
             }
 
             case IntegratorType::DISCRETE:
-                throw std::invalid_argument("DISCRETE integrator requires Next(state) dynamics");
+                detail::reject_invalid_argument(
+                    "DISCRETE integrator requires Next(state) dynamics");
         }
-        throw std::invalid_argument("Unsupported integrator type");
+        detail::reject_invalid_argument("Unsupported integrator type");
 """
 
         code = ""
         code += "        if (type != IntegratorType::DISCRETE) {\n"
-        code += "            throw std::invalid_argument(\"Next(state) dynamics require IntegratorType::DISCRETE\");\n"
+        code += "            detail::reject_invalid_argument(\"Next(state) dynamics require IntegratorType::DISCRETE\");\n"
         code += "        }\n"
         code += "        (void)dt;\n"
         code += self._generate_unpack_block(source_kp=False, expressions=x_next_direct)
@@ -1667,7 +1668,7 @@ class OptimalControlModel:
             else:
                 code += "        // Direct discrete dynamics generated from Next(state) equations.\n"
                 code += "        if (type != IntegratorType::DISCRETE) {\n"
-                code += "            throw std::invalid_argument(\"Next(state) dynamics require IntegratorType::DISCRETE\");\n"
+                code += "            detail::reject_invalid_argument(\"Next(state) dynamics require IntegratorType::DISCRETE\");\n"
                 code += "        }\n"
                 code += "        (void)dt;\n"
 
@@ -1708,11 +1709,11 @@ class OptimalControlModel:
             code += "            case IntegratorType::EULER_IMPLICIT:\n"
             code += "            case IntegratorType::GAUSS_LEGENDRE_2:\n"
             code += "            case IntegratorType::GAUSS_LEGENDRE_4:\n"
-            code += "                throw std::invalid_argument(\"Implicit integrators require minisolver::detail::dispatch_compute_dynamics\");\n"
+            code += "                detail::reject_invalid_argument(\"Implicit integrators require minisolver::detail::dispatch_compute_dynamics\");\n"
             code += "            case IntegratorType::DISCRETE:\n"
-            code += "                throw std::invalid_argument(\"DISCRETE integrator requires Next(state) dynamics\");\n"
+            code += "                detail::reject_invalid_argument(\"DISCRETE integrator requires Next(state) dynamics\");\n"
             code += "        }\n"
-            code += "        throw std::invalid_argument(\"Unsupported integrator type\");"
+            code += "        detail::reject_invalid_argument(\"Unsupported integrator type\");"
 
         return code, target_A_expr, target_B_expr
 

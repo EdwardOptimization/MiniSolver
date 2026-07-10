@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
-#include <iostream>
 
 #include "minisolver/matrix/kernels.h"
 #include "minisolver/matrix/policies.h"
