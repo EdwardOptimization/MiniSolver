@@ -47,6 +47,92 @@ def test_dot_subject_to_generates_continuous_dynamics():
         )
 
 
+def test_generated_explicit_runge_kutta_matches_independent_oracle():
+    def rhs(state, control):
+        return (state[1] + control, state[0] - 2.0 * control)
+
+    def add_scaled(state, direction, scale):
+        return tuple(state[i] + scale * direction[i] for i in range(2))
+
+    def step(state, control, dt, integrator):
+        k1 = rhs(state, control)
+        if integrator == "RUNGE_KUTTA_2":
+            k2 = rhs(add_scaled(state, k1, 0.5 * dt), control)
+            return add_scaled(state, k2, dt)
+
+        k2 = rhs(add_scaled(state, k1, 0.5 * dt), control)
+        k3 = rhs(add_scaled(state, k2, 0.5 * dt), control)
+        k4 = rhs(add_scaled(state, k3, dt), control)
+        return tuple(
+            state[i] + dt * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]) / 6.0
+            for i in range(2)
+        )
+
+    state = (1.0, 2.0)
+    control = 0.3
+    dt = 0.1
+    eps = 1e-6
+
+    for integrator, model_name in (
+        ("RUNGE_KUTTA_2", "CoupledRk2Model"),
+        ("RUNGE_KUTTA_4", "CoupledRk4Model"),
+    ):
+        expected = step(state, control, dt, integrator)
+        state_jacobian = []
+        for column in range(2):
+            plus = list(state)
+            minus = list(state)
+            plus[column] += eps
+            minus[column] -= eps
+            f_plus = step(tuple(plus), control, dt, integrator)
+            f_minus = step(tuple(minus), control, dt, integrator)
+            state_jacobian.append(tuple((f_plus[row] - f_minus[row]) / (2.0 * eps) for row in range(2)))
+        f_plus = step(state, control + eps, dt, integrator)
+        f_minus = step(state, control - eps, dt, integrator)
+        control_jacobian = tuple((f_plus[row] - f_minus[row]) / (2.0 * eps) for row in range(2))
+
+        model = OptimalControlModel(model_name)
+        x, y = model.state("x", "y")
+        u = model.control("u")
+        model.subject_to(Dot(x) == y + u)
+        model.subject_to(Dot(y) == x - 2.0 * u)
+        model.minimize(x**2 + y**2 + u**2)
+
+        header_name = model_name.lower() + ".h"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            model.generate(tmpdir, integrator_type=integrator)
+            compile_and_run(
+                tmpdir,
+                f"{model_name.lower()}_check.cpp",
+                f"{model_name.lower()}_check",
+                f"""
+                #include "{header_name}"
+                #include <cmath>
+
+                int main() {{
+                    using Model = minisolver::{model_name};
+                    minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
+                    kp.set_zero();
+                    kp.x(0) = {state[0]};
+                    kp.x(1) = {state[1]};
+                    kp.u(0) = {control};
+                    Model::compute_dynamics(
+                        kp, minisolver::IntegratorType::{integrator}, {dt});
+
+                    if (std::abs(kp.f_resid(0) - ({expected[0]:.17g})) > 1e-12) return 1;
+                    if (std::abs(kp.f_resid(1) - ({expected[1]:.17g})) > 1e-12) return 2;
+                    if (std::abs(kp.A(0, 0) - ({state_jacobian[0][0]:.17g})) > 1e-8) return 3;
+                    if (std::abs(kp.A(1, 0) - ({state_jacobian[0][1]:.17g})) > 1e-8) return 4;
+                    if (std::abs(kp.A(0, 1) - ({state_jacobian[1][0]:.17g})) > 1e-8) return 5;
+                    if (std::abs(kp.A(1, 1) - ({state_jacobian[1][1]:.17g})) > 1e-8) return 6;
+                    if (std::abs(kp.B(0, 0) - ({control_jacobian[0]:.17g})) > 1e-8) return 7;
+                    if (std::abs(kp.B(1, 0) - ({control_jacobian[1]:.17g})) > 1e-8) return 8;
+                    return 0;
+                }}
+                """,
+            )
+
+
 def test_next_subject_to_generates_discrete_dynamics_map():
     model = OptimalControlModel("NextDslModel")
     x = model.state("x")
@@ -339,6 +425,7 @@ def test_model_fingerprint_changes_between_dot_and_next_modes():
 
 if __name__ == "__main__":
     test_dot_subject_to_generates_continuous_dynamics()
+    test_generated_explicit_runge_kutta_matches_independent_oracle()
     test_next_subject_to_generates_discrete_dynamics_map()
     test_next_model_rejects_non_discrete_runtime_integrators()
     test_dot_model_rejects_discrete_runtime_integrator()

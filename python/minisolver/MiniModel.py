@@ -1608,7 +1608,8 @@ class OptimalControlModel:
         if self.dynamics_mode == "dot":
             def get_f_subs(x_in, u_in):
                 repl = {self.states[i]: x_in[i] for i in range(len(self.states))}
-                return f_cont.subs(repl)
+                repl.update({self.controls[i]: u_in[i] for i in range(len(self.controls))})
+                return f_cont.xreplace(repl)
 
             x_next_euler = x_vec + dt_sym * f_cont
             integrators['EULER_EXPLICIT'] = x_next_euler
