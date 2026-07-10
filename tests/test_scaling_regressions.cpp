@@ -1529,7 +1529,7 @@ TEST(ScalingRegressionTest, ProblemScalingActivatesBoundedConstraintAndObjective
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
     config.max_iters = 0;
-    config.problem_scaling = ProblemScalingMethod::RUIZ_EQUILIBRATION;
+    config.problem_scaling = ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
 
     const ScalingBaselineReport report
         = run_initial_feasibility_snapshot<BadlyScaledEquivalentModel>(2.0, config);

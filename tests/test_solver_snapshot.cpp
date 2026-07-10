@@ -186,7 +186,7 @@ SolverConfig MakeNonDefaultConfig()
     config.termination_profile = TerminationProfile::ACCEPTABLE_NMPC;
     config.constraint_scaling = ConstraintScalingMethod::ROW_INF_NORM;
     config.objective_scaling = ObjectiveScalingMethod::HESSIAN_GERSHGORIN;
-    config.problem_scaling = ProblemScalingMethod::RUIZ_EQUILIBRATION;
+    config.problem_scaling = ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
     config.constraint_row_scale_min = 2e-5;
     config.constraint_row_scale_max = 3e3;
     config.objective_scale_min = 4e-5;

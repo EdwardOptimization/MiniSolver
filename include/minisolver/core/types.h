@@ -175,12 +175,10 @@ struct SolverInfo {
     TerminationReason termination_reason = TerminationReason::NONE;
 
     int iterations = 0;
-    // Internal primal feasibility metric used by convergence and FEASIBLE classification.
-    // With constraint/problem scaling enabled, inspect unscaled_primal_inf for model-unit
-    // residuals.
+    // Internal scaled primal metric used by numerical algorithms and diagnostics.
     double primal_inf = 0.0;
-    // Unscaled active feasibility diagnostic (constraint residual plus current slacks,
-    // and dynamics defects); not used by default to classify SolverStatus.
+    // Raw model-unit active feasibility certificate used by termination and
+    // SolverStatus classification.
     double unscaled_primal_inf = 0.0;
     double dual_inf = 0.0;
     double complementarity_inf = 0.0;

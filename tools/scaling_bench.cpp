@@ -169,14 +169,14 @@ int main(int argc, char** argv)
     SolverConfig obj = base_config();
     obj.objective_scaling = ObjectiveScalingMethod::HESSIAN_GERSHGORIN;
 
-    SolverConfig ruiz = base_config();
-    ruiz.problem_scaling = ProblemScalingMethod::RUIZ_EQUILIBRATION;
+    SolverConfig combined = base_config();
+    combined.problem_scaling = ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
 
     const std::vector<ScalingCase> cases = {
         { "NONE", none },
         { "ROW_INF_NORM", row },
         { "HESSIAN_GERSHGORIN", obj },
-        { "RUIZ_EQUILIBRATION", ruiz },
+        { "OBJECTIVE_CONSTRAINT", combined },
     };
 
     std::cout << "Scaling benchmark: CarModel obstacle, N=50, runs=" << runs

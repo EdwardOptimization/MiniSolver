@@ -42,7 +42,7 @@ namespace detail {
     inline bool constraint_row_scaling_active(const SolverConfig& config)
     {
         return config.constraint_scaling == ConstraintScalingMethod::ROW_INF_NORM
-            || config.problem_scaling == ProblemScalingMethod::RUIZ_EQUILIBRATION;
+            || config.problem_scaling == ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
     }
 
     inline bool constraint_row_scale_bounds_valid(const SolverConfig& config)
@@ -67,7 +67,7 @@ namespace detail {
     inline bool objective_scaling_active(const SolverConfig& config)
     {
         return config.objective_scaling == ObjectiveScalingMethod::HESSIAN_GERSHGORIN
-            || config.problem_scaling == ProblemScalingMethod::RUIZ_EQUILIBRATION;
+            || config.problem_scaling == ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
     }
 
     inline bool objective_scale_bounds_valid(const SolverConfig& config)
@@ -91,13 +91,13 @@ namespace detail {
 
     inline bool problem_scaling_active(const SolverConfig& config)
     {
-        return config.problem_scaling == ProblemScalingMethod::RUIZ_EQUILIBRATION;
+        return config.problem_scaling == ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
     }
 
     inline bool problem_scaling_method_valid(ProblemScalingMethod method)
     {
         return method == ProblemScalingMethod::NONE
-            || method == ProblemScalingMethod::RUIZ_EQUILIBRATION;
+            || method == ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
     }
 
     inline bool problem_scaling_plan_valid(const SolverConfig& config)

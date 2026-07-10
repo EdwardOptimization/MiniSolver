@@ -50,10 +50,10 @@ enum class ObjectiveScalingMethod {
 enum class ProblemScalingMethod {
     NONE,
 
-    // Bounded first problem-level profile: constraint row equilibration plus
-    // objective Hessian Gershgorin scaling. It intentionally does not transform
-    // user variables or Riccati dynamics coordinates yet.
-    RUIZ_EQUILIBRATION
+    // Enable constraint row inf-norm scaling and horizon-wide objective
+    // Gershgorin scaling together. This does not scale user variables or
+    // Riccati dynamics coordinates.
+    OBJECTIVE_CONSTRAINT_SCALING
 };
 
 enum class HessianApproximation {
@@ -205,21 +205,20 @@ struct SolverConfig {
     int linear_solve_max_attempts = 5;
 
     // --- Convergence Tolerances ---
-    // Primal feasibility tolerance in internal solver units. With constraint or
-    // problem scaling enabled, compare SolverInfo::unscaled_primal_inf for raw
-    // model-unit feasibility diagnostics.
+    // Raw model-unit primal feasibility tolerance used by termination.
+    // SolverInfo::primal_inf remains the internal scaled diagnostic.
     double tol_con = 1e-4;
-    // Stationarity / dual infeasibility tolerance for the internal Lagrangian
-    // residual. Objective scaling can change this residual magnitude by design.
+    // Raw model-unit stationarity tolerance used after removing the active
+    // horizon-wide objective scale from the internal dual residual.
     double tol_dual = 1e-4;
-    // Complementarity tolerance in the active internal slack/dual units.
+    // Raw model-unit true-complementarity tolerance used after removing the
+    // active horizon-wide objective scale.
     double tol_mu = 1e-5;
     // Objective Stagnation Tolerance
     // Stops the solver if the cost improvement between iterations is smaller than this value,
     // provided the solution is feasible.
     double tol_cost = 1e-6;
-    // FEASIBLE fallback bound is tol_con * feasible_tol_scale in the same
-    // internal units as tol_con; raw model feasibility is reported separately.
+    // FEASIBLE fallback uses the raw-model bound tol_con * feasible_tol_scale.
     double feasible_tol_scale = 10.0;
     // Residual progress monitor. When enabled, the solver can exit with
     // RESIDUAL_STAGNATION instead of spending the full iteration budget on

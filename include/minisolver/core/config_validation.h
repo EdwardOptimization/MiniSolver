@@ -107,7 +107,7 @@ namespace detail {
     inline bool valid_enum(ProblemScalingMethod value)
     {
         return enum_is_one_of<ProblemScalingMethod, ProblemScalingMethod::NONE,
-            ProblemScalingMethod::RUIZ_EQUILIBRATION>(value);
+            ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING>(value);
     }
 
     inline bool valid_enum(IntegratorType value)

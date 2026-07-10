@@ -595,7 +595,7 @@ TEST(ReplayCorpusTest, BadScalingCaseReportsScaledAndUnscaledFeasibility)
     config.print_level = PrintLevel::NONE;
     config.enable_profiling = false;
     config.max_iters = 0;
-    config.problem_scaling = ProblemScalingMethod::RUIZ_EQUILIBRATION;
+    config.problem_scaling = ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
 
     MiniSolver<CorpusBadlyScaledModel, 1> solver(0, Backend::CPU_SERIAL, config);
     ASSERT_EQ(solver.set_initial_state("x", 2.0), ApiStatus::OK);
@@ -655,7 +655,7 @@ TEST(ReplayCorpusTest, FailureSnapshotWorkflowPersistsPreSolveReplayState)
     config.print_level = PrintLevel::NONE;
     config.enable_profiling = false;
     config.max_iters = 0;
-    config.problem_scaling = ProblemScalingMethod::RUIZ_EQUILIBRATION;
+    config.problem_scaling = ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
 
     MiniSolver<CorpusBadlyScaledModel, 1> solver(0, Backend::CPU_SERIAL, config);
     ASSERT_EQ(solver.set_initial_state("x", 2.0), ApiStatus::OK);
@@ -674,7 +674,8 @@ TEST(ReplayCorpusTest, FailureSnapshotWorkflowPersistsPreSolveReplayState)
     ASSERT_EQ(SnapshotIO::load_case(filename, replay).status, SnapshotStatus::OK);
     EXPECT_EQ(replay.get_horizon(), 0);
     EXPECT_DOUBLE_EQ(replay.get_state(0, 0), 2.0);
-    EXPECT_EQ(replay.get_config().problem_scaling, ProblemScalingMethod::RUIZ_EQUILIBRATION);
+    EXPECT_EQ(
+        replay.get_config().problem_scaling, ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING);
 
     std::remove(filename.c_str());
 }
