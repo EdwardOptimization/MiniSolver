@@ -103,8 +103,8 @@ on the actual deployment target or a documented equivalent.
 
 1. Done: make the existing benchmark suite return nonzero on invalid/failing
    required cases and add a short CI smoke mode.
-2. Emit stable CSV records with quantiles, status counts, residuals, iterations,
-   and build identity.
+2. Done: emit stable CSV records with quantiles, status counts, residuals,
+   iterations, and build identity.
 3. Add a standard-library-only paired-report checker and target-manifest schema.
 4. Add a pinned-host baseline/candidate runner; keep cross-solver data in
    MiniSolver-Bench.
@@ -118,7 +118,9 @@ on the actual deployment target or a documented equivalent.
 - CI now explicitly builds the `EXCLUDE_FROM_ALL` benchmark target and runs
   `benchmark_suite --smoke` on both Release matrix backends. Required profiles
   must have valid status semantics and finite timing/quality metrics.
-- The current benchmark table reports an average and success rate but does not
-  yet emit stable quantiles or build identity; it is `RT-G0`, not `RT-G1`
-  evidence.
+- The benchmark suite now emits stable CSV with source commit/dirty state,
+  backend/compiler/build options, status counts, success rate, p50/p95/p99/max,
+  iteration quantiles, cost, and residual maxima.
+- A report alone is not `RT-G1`: the paired baseline/candidate checker and
+  pinned-host execution discipline are still required.
 - No target manifest or hard-realtime qualification artifact exists yet.

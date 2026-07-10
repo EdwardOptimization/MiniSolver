@@ -18,6 +18,7 @@ The benchmark executable has two evidence modes:
 cmake --build build --target benchmark_suite -j$(nproc)
 ./build/benchmark_suite --smoke
 ./build/benchmark_suite --runs 100 --warmup 10
+./build/benchmark_suite --runs 1000 --warmup 100 --csv /tmp/minisolver-report.csv
 ```
 
 `--smoke` is the portable CI gate. It returns nonzero if a required profile has
@@ -25,6 +26,10 @@ invalid status semantics or non-finite timing/quality metrics. Full timing runs
 are observations until they are paired with the pinned-host and target evidence
 defined in
 [`docs/testing/realtime-qualification-plan.md`](../docs/testing/realtime-qualification-plan.md).
+CSV reports include source commit/dirty state, backend/compiler/build identity,
+status counts, success rate, solve-time and iteration quantiles, and final
+quality maxima. A dirty report is useful for development but is not release
+evidence.
 
 ## Microbenchmarks
 
