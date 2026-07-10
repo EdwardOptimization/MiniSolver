@@ -79,10 +79,10 @@ test-only friend boundaries and must not grow public solver API.
 | `pytest tests/minimodel` | MiniModel/codegen tests. |
 | `tests/test_memory.cpp` | Zero-allocation evidence. |
 | `tests/test_replay_corpus.cpp` | In-repo replay evidence. |
+| `tests/embedded/**` | Host embedded profile build, runtime status, fail-fast, and solve allocation evidence. |
 
 ## Known Gaps
 
-- The initial contract rollout is complete:
+- The initial host contract rollout is complete:
   [`../testing/contract-rollout-completion-audit.md`](../testing/contract-rollout-completion-audit.md).
-  Remaining `partial` rows in the coverage matrix are intentionally deferred
-  `P2` evidence paths, not unassigned contract coverage.
+  Remaining `P2` rows have explicit evidence paths.

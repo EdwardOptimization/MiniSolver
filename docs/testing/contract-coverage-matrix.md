@@ -77,6 +77,7 @@ Evidence tier convention:
 | `PARAM-001`, `PARAM-002`, `PARAM-003`, `PARAM-004`, `PARAM-005` | [`../contracts/parameter-contract.md`](../contracts/parameter-contract.md) | `MOD-SOLVER-ROUTE` | `tests/test_config_regressions.cpp`, `tests/test_solver_snapshot.cpp`, `tests/minimodel/test_residual_costs.py`, `tests/minimodel/test_constraints.py`, `tests/minimodel/test_model_safety.py`, `tests/test_soft_constraints.cpp` | `covered` | `P1` | Primary focused: per-knot setter/getter, non-finite rejection, generated parameterized cost/constraint/soft-weight, codegen-owned validation, and callback-refresh tests. |
 | `MEM-001`, `MEM-002`, `MEM-003`, `MEM-004`, `MEM-005`, `MEM-006` | [`../contracts/memory-allocation-contract.md`](../contracts/memory-allocation-contract.md) | `MOD-TESTING` | `tests/test_memory.cpp`, generated model tests, docs | `covered` | `P0` | Covered by default/config/line-search/callback/generated/integrator zero-allocation tests, fixed-size workspace inspection, and documented logging/profiling/snapshot/codegen exclusions. |
 | `RT-001`, `RT-002`, `RT-003`, `RT-004`, `RT-005`, `RT-006`, `RT-007`, `RT-008`, `RT-009`, `RT-010` | [`../contracts/realtime-qualification-contract.md`](../contracts/realtime-qualification-contract.md) | `MOD-TESTING` | `.github/workflows/ci.yml`, `tools/benchmark_suite/*`, `tests/test_realtime_report_checker.py`, `tests/test_paired_realtime_runner.py`, `docs/testing/realtime-qualification-plan.md` | `covered` | `P0` | Covered by explicit smoke construction, strict report parsing, structured quantiles/identity, quality-first paired checks, target deadline schema, CPU-affined alternating runner, and hard-realtime claim boundary. |
+| `EMBED-001`, `EMBED-002`, `EMBED-003`, `EMBED-004`, `EMBED-005`, `EMBED-006` | [`../contracts/embedded-profile-contract.md`](../contracts/embedded-profile-contract.md) | `MOD-RUNTIME` | `tests/embedded/embedded_smoke.cpp`, `tests/embedded/invalid_constructor.cpp`, poison-header compile gate, `MINISOLVER_EMBEDDED_PROFILE` CTest 4/4 | `covered` | `P0` | Focused build/runtime evidence covers MiniMatrix, no exceptions/RTTI/iostream, generated-model solve, config-boundary integrator rejection, constructor fail-fast, fixed name lookup, warning cleanliness, and solve zero-allocation. |
 | `LOG-001`, `LOG-002`, `LOG-003`, `LOG-004`, `LOG-005` | [`../contracts/logging-profiling-contract.md`](../contracts/logging-profiling-contract.md) | `MOD-RUNTIME` | `tests/test_logger.cpp`, `tests/test_memory.cpp`, build inspection | `partial` | `P2` | Owner `MOD-RUNTIME`; default zero-allocation excludes enabled logging/profiling. Deferred path: fixed-buffer/no-stream logger profile tests before embedded zero-malloc claims with logging enabled. |
 | `BACKEND-001`, `BACKEND-002`, `BACKEND-003`, `BACKEND-004` | [`../contracts/backend-contract.md`](../contracts/backend-contract.md) | `MOD-RUNTIME` | Default solver tests, `tests/test_config_regressions.cpp`, `tests/test_features.cpp`, CMake inspection | `covered` | `P1` | Primary focused/static: CPU default, unsupported GPU failure, constructor-backend preservation, snapshot backend policy, and opt-in CUDA gating checks. |
 | `BACKEND-005` | [`../contracts/backend-contract.md`](../contracts/backend-contract.md) | `MOD-RUNTIME` | Deferred to backend benchmark reports | `deferred` | `P2` | Functional backend comparisons do not exist yet; require selected solver backend and matrix backend in future `nmpc-bench` reports before promoting backend performance claims. |
@@ -91,10 +92,10 @@ Evidence tier convention:
 
 ## Remaining Closure Queue
 
-All current `P0` and `P1` rows are covered. Remaining `partial` or `deferred`
-rows are `P2` and belong to optional direction-refinement replay, logging or
-build CI variants, backend benchmark metadata, and numerical-Jacobian fallback
-accuracy evidence.
+All current `P0` and `P1` rows are covered. Remaining `partial` or deferred
+`P2` rows belong to optional direction-refinement replay, logging or build CI
+variants, backend benchmark metadata, and numerical-Jacobian fallback accuracy
+evidence.
 
 Do not downgrade a `P1/P2` row to `P0` unless a behavior change touches that
 contract or release scope makes the row blocking.

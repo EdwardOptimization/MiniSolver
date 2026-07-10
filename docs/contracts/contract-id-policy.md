@@ -59,6 +59,7 @@ Rules:
 | `PARAM` | Parameter ownership and update semantics. |
 | `MEM` | Allocation and memory behavior. |
 | `RT` | Realtime benchmark and target qualification behavior. |
+| `EMBED` | Embedded build, runtime, and target resource qualification. |
 | `LOG` | Logging and profiling behavior. |
 | `BACKEND` | Backend selection and unsupported backend behavior. |
 | `MAT` | Matrix backend and kernel behavior. |
