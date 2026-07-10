@@ -73,6 +73,7 @@ Out of scope:
 | `SCALE-007` | Inf scale norm reductions may clamp to the minimum scale but must not hide later non-finite residuals. | `covered` |
 | `SCALE-008` | Objective and row scaling transform L1/L2 soft penalties consistently so pure L1, pure L2, and mixed rows preserve the raw-model optimum. | `covered` |
 | `SCALE-009` | Objective scaling transforms internal barrier state and KKT residual units consistently, while raw-model termination tolerances and reported `mu` retain their public meaning. | `covered` |
+| `SCALE-010` | Reused hard/L1/L2/mixed primal-dual state is analytically remapped when objective/row factors change or scaling is disabled between solves. | `covered` |
 
 ## Failure Semantics
 
@@ -101,10 +102,11 @@ Out of scope:
 | `SCALE-007` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.HessianGershgorinOverflowUsesMinimumObjectiveScale` | `covered` |
 | `SCALE-008` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingTransformsMixedSoftWeightsToPreserveRawPenalty`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.CombinedScalingTransformsMixedSoftWeightsToPreserveRawPenalty`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingPreservesPureAndMixedSoftConstraintOptima`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.CombinedScalingPreservesMixedSoftConstraintOptimum` | `covered` |
 | `SCALE-009` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesActiveConstraintCentralPath`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.BarrierUpdateUsesCallerProvidedInternalFloor` | `covered` |
+| `SCALE-010` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.WarmStartRescalesPrimalDualStateWhenObjectiveScaleChanges`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.WarmStartRescalesPrimalDualStateWhenCombinedScalingChanges`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.WarmStartRescalesMixedSoftStateWhenCombinedScalingChanges` | `covered` |
 
 ## Open Gaps
 
 - Replay/benchmark cases for scaled generated models remain useful but are not
   required for the current unit-level scaling contract.
-- Raw-unit stationarity/complementarity reporting fields and rescaling reused
-  primal-dual guesses when scale factors change remain separate follow-up work.
+- Raw-unit stationarity/complementarity reporting fields remain separate
+  follow-up work.

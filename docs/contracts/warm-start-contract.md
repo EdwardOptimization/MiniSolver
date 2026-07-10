@@ -25,6 +25,7 @@ In scope:
 - Initialization modes.
 - Primal-dual reuse validity.
 - Barrier and regularization reuse policy.
+- Reuse across objective/constraint scaling changes.
 - Warm-start interaction with acceptable NMPC shortcut.
 
 Out of scope:
@@ -40,6 +41,7 @@ Out of scope:
 | `InitializationMode` | Config | Valid enum. |
 | Warm-start `mu/reg` modes | Config | Valid enum. |
 | Previous `mu/reg` | Solver context | Clamped before reuse. |
+| Previous/current scaling factors | Trajectory/model evaluation | Positive finite under valid scaling state. |
 
 ## Outputs
 
@@ -67,6 +69,7 @@ Out of scope:
 | `WARM-005` | Invalid or non-positive reused `reg` falls back or clamps according to regularization mode. | `covered` |
 | `WARM-006` | `FROM_COMPLEMENTARITY_GAP` computes `mu` from positive valid complementarity pairs. | `covered` |
 | `WARM-007` | Acceptable NMPC zero-step shortcut may only use a reused primal-dual warm start and no callback. | `covered` |
+| `WARM-008` | When scaling factors change, reused state is remapped with `s_new=(a_new/a_old)s_old`, `soft_s_new=(a_new/a_old)soft_s_old`, `lambda_new=(c_new*a_old)/(c_old*a_new)lambda_old`, and `mu_new=(c_new/c_old)mu_old`. | `covered` |
 
 ## Failure Semantics
 
@@ -81,6 +84,9 @@ Out of scope:
 - Warm-start checks should be done at solve setup, not repeatedly inside hot
   row predicates.
 - Reinitialization must stay allocation-free.
+- Presolve reuses the candidate trajectory buffer for the old scaling snapshot.
+  The default unscaled path performs only a scalar transition check and does not
+  scan the trajectory for stale factors.
 
 ## Tests And Evidence
 
@@ -93,6 +99,7 @@ Out of scope:
 | `WARM-005` | `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartRegularizationModesAreExplicit` | `covered` |
 | `WARM-006` | `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartCanUseComplementarityGapBarrier`, `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartComplementarityGapIncludesL1SoftPair`, `tests/test_barrier_residual_contract.cpp` | `covered` |
 | `WARM-007` | `tests/test_termination.cpp::TerminationTest.AcceptableNmpcCallbackDoesNotSkipDirectionSolve` | `covered` |
+| `WARM-008` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.WarmStartRescalesPrimalDualStateWhenObjectiveScaleChanges`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.WarmStartRescalesPrimalDualStateWhenCombinedScalingChanges`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.WarmStartRescalesMixedSoftStateWhenCombinedScalingChanges` | `covered` |
 
 ## Open Gaps
 

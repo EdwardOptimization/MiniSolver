@@ -199,6 +199,20 @@ but strict/acceptable termination quality is evaluated in raw model units.
 Dedicated raw stationarity/complementarity fields in `SolverInfo` remain useful
 follow-up diagnostics.
 
+When factors change between persistent-solver calls, presolve remaps reused IPM
+state before validating it. With objective factor `c` and row factor `a`:
+
+```text
+s, soft_s  scale with a
+lambda     scales with c/a
+mu         scales with c
+```
+
+The old state is held in the existing candidate trajectory buffer, so this
+transition remains allocation-free. Scaling-disable transitions use the same
+inverse mapping. With scaling disabled continuously, presolve does not scan the
+trajectory and retains the ordinary fast path.
+
 Current limitation: dynamics defects are not coordinate-scaled. Full
 state/control/parameter scaling is a later stage because it must transform
 `dx/du`, dynamics Jacobians, Riccati feedback gains, warm starts, SOC
