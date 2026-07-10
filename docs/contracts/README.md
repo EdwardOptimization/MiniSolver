@@ -45,6 +45,7 @@ codegen/runtime assumptions.
 | [`model-callback-contract.md`](model-callback-contract.md) | Callback timing, allowed updates, and structural mutation guard. |
 | [`parameter-contract.md`](parameter-contract.md) | Per-knot parameters, setters, generated use, and trust boundary. |
 | [`memory-allocation-contract.md`](memory-allocation-contract.md) | Solve-time zero-allocation claims and exclusions. |
+| [`realtime-qualification-contract.md`](realtime-qualification-contract.md) | Portable smoke, paired runtime evidence, target deadlines, and hard-realtime claim boundary. |
 | [`logging-profiling-contract.md`](logging-profiling-contract.md) | Logger/profiler behavior and performance boundary. |
 | [`backend-contract.md`](backend-contract.md) | CPU/GPU backend policy and backend preservation. |
 | [`matrix-backend-contract.md`](matrix-backend-contract.md) | Eigen/MiniMatrix selection, parity, and kernel policy. |
