@@ -2,33 +2,6 @@
 #include "minisolver/algorithms/barrier_update.h"
 
 namespace {
-template <typename TrajArray>
-class FixedDualResidualRiccatiSolver : public RiccatiSolver<TrajArray, BugTestModel> {
-public:
-    explicit FixedDualResidualRiccatiSolver(double dual_residual)
-        : dual_residual_(dual_residual)
-    {
-    }
-
-    LinearSolveResult solve(TrajArray& /*traj*/, int /*N*/, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
-    {
-        return true;
-    }
-
-    bool evaluate_dual_residual(TrajArray& /*scratch_traj*/, int /*N*/, double /*mu*/,
-        double /*reg*/, InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        double& max_dual_inf) override
-    {
-        max_dual_inf = dual_residual_;
-        return true;
-    }
-
-private:
-    double dual_residual_ = 0.0;
-};
-
 struct InfConstraintPostsolveModel {
     static const int NX = 1;
     static const int NU = 1;
@@ -73,6 +46,52 @@ struct InfConstraintPostsolveModel {
     }
 
     template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        compute_cost_gn(kp);
+    }
+};
+
+template <bool NonFiniteControlGradient> struct StationarityCertificateModel {
+    static const int NX = 1;
+    static const int NU = 1;
+    static const int NC = 1;
+    static const int NP = 0;
+
+    static constexpr std::array<const char*, NX> state_names = { "x" };
+    static constexpr std::array<const char*, NU> control_names = { "u" };
+    static constexpr std::array<const char*, NP> param_names = {};
+    static constexpr std::array<bool, NC> constraint_has_l1 = { false };
+    static constexpr std::array<bool, NC> constraint_has_l2 = { false };
+    static constexpr bool any_l1_constraints = false;
+    static constexpr bool any_l2_constraints = false;
+
+    template <typename T>
+    static void compute_dynamics(
+        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double /*dt*/)
+    {
+        kp.f_resid(0) = kp.x(0);
+        kp.A(0, 0) = 1.0;
+        kp.B(0, 0) = 0.0;
+    }
+
+    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.g_val(0) = kp.u(0) - 1.0;
+        kp.C(0, 0) = 0.0;
+        kp.D(0, 0) = 1.0;
+    }
+
+    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.cost = -0.1 * kp.u(0);
+        kp.q(0) = 0.0;
+        kp.r(0) = NonFiniteControlGradient ? std::numeric_limits<T>::quiet_NaN() : T(-0.1);
+        kp.Q(0, 0) = 1.0;
+        kp.R(0, 0) = 1.0;
+        kp.H(0, 0) = 0.0;
+    }
+
+    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
     {
         compute_cost_gn(kp);
     }
@@ -284,31 +303,25 @@ TEST(BarrierResidualContractTest, PostsolveProvesStrictOptimalWhenFreshKktResidu
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = FixedDualResidualRiccatiSolver<Solver::TrajArray>;
-
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
     config.tol_con = 1e-6;
     config.tol_dual = 1e-6;
     config.tol_mu = 1e-6;
 
-    constexpr double s = 1.0e-8;
+    constexpr double s = 1.0;
     constexpr double lam = 1.0e-8;
-    constexpr double u = 1.0 - s;
+    constexpr double u = 0.0;
 
     Solver solver(N, Backend::CPU_SERIAL, config);
     solver.set_dt(0.1);
     solver.set_state_guess(0, 0, 0.0);
-    solver.set_state_guess(1, 0, 0.1 * u);
+    solver.set_state_guess(1, 0, 0.0);
     solver.set_control_guess(0, 0, u);
     for (int k = 0; k <= N; ++k) {
         solver.set_slack_guess(k, 0, s);
         solver.set_dual_guess(k, 0, lam);
     }
-
-    auto& traj = Access::get_trajectory(solver);
-    traj[1].u(0) = u;
-    Access::set_linear_solver(solver, std::make_unique<FakeSolver>(0.0));
 
     const SolverStatus status = Access::postsolve(solver, SolverStatus::OPTIMAL);
 
@@ -324,40 +337,43 @@ TEST(BarrierResidualContractTest, PostsolveProvesStrictOptimalWhenFreshKktResidu
 TEST(BarrierResidualContractTest, PostsolveRechecksDualResidualAfterLoopOptimal)
 {
     constexpr int N = 1;
-    using Solver = MiniSolver<BugTestModel, 10>;
-    using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = FixedDualResidualRiccatiSolver<Solver::TrajArray>;
+    using Model = StationarityCertificateModel<false>;
+    using Solver = MiniSolver<Model, 4>;
+    using Access = minisolver::test::SolverInternalAccess<Model, 4>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
+    config.tol_con = 1e-8;
     config.tol_dual = 1e-8;
+    config.tol_mu = 1e-5;
 
     Solver solver(N, Backend::CPU_SERIAL, config);
     solver.set_dt(0.1);
     for (int k = 0; k <= N; ++k) {
         solver.set_state_guess(k, 0, 0.0);
         solver.set_slack_guess(k, 0, 1.0);
-        solver.set_dual_guess(k, 0, 0.1);
+        solver.set_dual_guess(k, 0, 1e-6);
     }
     solver.set_control_guess(0, 0, 0.0);
-
-    Access::set_linear_solver(solver, std::make_unique<FakeSolver>(1.0));
+    Access::mu(solver) = 0.1;
 
     const SolverStatus status = Access::postsolve(solver, SolverStatus::OPTIMAL);
+    const double expected_stationarity = std::abs(-0.1 + 1e-6);
     EXPECT_EQ(status, SolverStatus::FEASIBLE)
         << "postsolve must not trust an in-loop OPTIMAL verdict with stale dual residuals";
     EXPECT_EQ(solver.get_info().status, SolverStatus::FEASIBLE);
     EXPECT_EQ(solver.get_info().loop_status, SolverStatus::OPTIMAL);
-    EXPECT_DOUBLE_EQ(solver.get_info().dual_inf, 1.0)
-        << "SolverInfo must report the fresh postsolve dual residual, not stale loop data.";
+    EXPECT_NEAR(solver.get_info().dual_inf, expected_stationarity, 1e-12)
+        << "SolverInfo must report true reduced KKT stationarity, not the barrier-eliminated "
+           "Newton RHS.";
 }
 
 TEST(BarrierResidualContractTest, PostsolveRejectsNonFiniteDualResidual)
 {
     constexpr int N = 1;
-    using Solver = MiniSolver<BugTestModel, 10>;
-    using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = FixedDualResidualRiccatiSolver<Solver::TrajArray>;
+    using Model = StationarityCertificateModel<true>;
+    using Solver = MiniSolver<Model, 4>;
+    using Access = minisolver::test::SolverInternalAccess<Model, 4>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -367,12 +383,10 @@ TEST(BarrierResidualContractTest, PostsolveRejectsNonFiniteDualResidual)
     for (int k = 0; k <= N; ++k) {
         solver.set_state_guess(k, 0, 0.0);
         solver.set_slack_guess(k, 0, 1.0);
-        solver.set_dual_guess(k, 0, 0.1);
+        solver.set_dual_guess(k, 0, 1e-6);
     }
     solver.set_control_guess(0, 0, 0.0);
-
-    Access::set_linear_solver(
-        solver, std::make_unique<FakeSolver>(std::numeric_limits<double>::quiet_NaN()));
+    Access::mu(solver) = 0.1;
 
     const SolverStatus status = Access::postsolve(solver, SolverStatus::OPTIMAL);
     EXPECT_EQ(status, SolverStatus::NUMERICAL_ERROR)
@@ -387,7 +401,6 @@ TEST(BarrierResidualContractTest, PostsolveRechecksPrimalResidualAfterLoopOptima
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = FixedDualResidualRiccatiSolver<Solver::TrajArray>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -401,8 +414,6 @@ TEST(BarrierResidualContractTest, PostsolveRechecksPrimalResidualAfterLoopOptima
         solver.set_slack_guess(k, 0, 1.0);
         solver.set_dual_guess(k, 0, 0.1);
     }
-
-    Access::set_linear_solver(solver, std::make_unique<FakeSolver>(0.0));
 
     const SolverStatus status = Access::postsolve(solver, SolverStatus::OPTIMAL);
     EXPECT_EQ(status, SolverStatus::INFEASIBLE)

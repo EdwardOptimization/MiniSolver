@@ -55,31 +55,6 @@ namespace internal {
 }
 
 template <typename Knot, typename ModelType>
-void compute_kkt_residual(Knot& kp, double mu, const minisolver::SolverConfig& config,
-    MSVec<double, Knot::NX>& r_Lx, MSVec<double, Knot::NU>& r_Lu,
-    const MSVec<double, Knot::NX>& lam_x_next)
-{
-    (void)mu;
-    (void)config;
-
-    // KKT Stationarity:
-    // Lx = q + A' lam_x_next + C' lam_c (where lam_c is modified barrier dual)
-    // Lu = r + B' lam_x_next + D' lam_c
-
-    // Use current lambda from knot point
-    MSVec<double, Knot::NC> lam_total = kp.lam;
-
-    // Standard KKT residual calculation
-    if constexpr (Knot::NC > 0) {
-        r_Lx = kp.q + kp.A.transpose() * lam_x_next + kp.C.transpose() * lam_total;
-        r_Lu = kp.r + kp.B.transpose() * lam_x_next + kp.D.transpose() * lam_total;
-    } else {
-        r_Lx = kp.q + kp.A.transpose() * lam_x_next;
-        r_Lu = kp.r + kp.B.transpose() * lam_x_next;
-    }
-}
-
-template <typename Knot, typename ModelType>
 void compute_barrier_derivatives(Knot& kp, double mu, const minisolver::SolverConfig& config,
     RiccatiWorkspace<Knot>& ws, const Knot* aff_kp = nullptr, const Knot* soc_kp = nullptr)
 {

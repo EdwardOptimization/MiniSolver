@@ -25,6 +25,7 @@
 
 #include "minisolver/algorithms/barrier_update.h"
 #include "minisolver/algorithms/initialization.h"
+#include "minisolver/algorithms/kkt_residual.h"
 #include "minisolver/algorithms/line_search.h"
 #include "minisolver/algorithms/linear_solver.h"
 #include "minisolver/algorithms/model_evaluation.h"
@@ -1029,16 +1030,9 @@ private:
         }
     }
 
-    double compute_dual_infeasibility_(const TrajArray& traj) const
+    detail::DualResidualResult compute_dual_infeasibility_(const TrajArray& traj) const
     {
-        double max_dual_inf = 0.0;
-        for (int k = 0; k <= N; ++k) {
-            double r_norm = MatOps::norm_inf(traj[k].r_bar);
-            if (r_norm > max_dual_inf) {
-                max_dual_inf = r_norm;
-            }
-        }
-        return max_dual_inf;
+        return detail::evaluate_reduced_dual_residual(traj, N);
     }
 
     void increase_regularization_after_failed_solve_(bool clamp_to_min)
@@ -1427,10 +1421,12 @@ private:
             return result;
         }
 
-        // Dual infeasibility metric: use Qu (stored in r_bar after the Riccati backward pass).
-        // This is only valid after a successful linear solve (r_bar is stale right after
-        // line-search swaps).
-        result.max_dual_inf = compute_dual_infeasibility_(traj);
+        const detail::DualResidualResult dual_residual = compute_dual_infeasibility_(traj);
+        if (!dual_residual.ok) {
+            result.status = SolverStatus::NUMERICAL_ERROR;
+            return result;
+        }
+        result.max_dual_inf = dual_residual.inf_norm;
         return result;
     }
 
@@ -2281,7 +2277,11 @@ private:
                 || !MatOps::all_finite(traj[k].f_resid) || !MatOps::all_finite(traj[k].g_val)
                 || !MatOps::all_finite(traj[k].g_true) || !MatOps::all_finite(traj[k].g_unscaled)
                 || !MatOps::all_finite(traj[k].s) || !MatOps::all_finite(traj[k].lam)
-                || !MatOps::all_finite(traj[k].soft_s)) {
+                || !MatOps::all_finite(traj[k].soft_s) || !MatOps::all_finite(traj[k].q)
+                || !MatOps::all_finite(traj[k].r) || !MatOps::all_finite(traj[k].Q)
+                || !MatOps::all_finite(traj[k].R) || !MatOps::all_finite(traj[k].H)
+                || !MatOps::all_finite(traj[k].A) || !MatOps::all_finite(traj[k].B)
+                || !MatOps::all_finite(traj[k].C) || !MatOps::all_finite(traj[k].D)) {
                 residuals.residuals_ok = false;
                 return residuals;
             }
@@ -2319,17 +2319,10 @@ private:
 
     void evaluate_postsolve_dual_residual_(PostsolveResiduals& residuals)
     {
-        // Dual infeasibility metric: require a fresh Riccati backward pass so Qu includes
-        // the dynamic multipliers (B^T * pi_{k+1}). Use the inactive trajectory buffer as
-        // scratch so postsolve never overwrites the active solution directions/gains.
-        residuals.max_dual_inf = std::numeric_limits<double>::infinity();
-        residuals.linear_ok = false;
-        if (linear_solver) {
-            trajectory.prepare_candidate_full();
-            residuals.linear_ok = linear_solver->evaluate_dual_residual(trajectory.candidate(), N,
-                residuals.barrier_mu, context_.solve.reg, config.inertia_strategy, config,
-                residuals.max_dual_inf);
-        }
+        const detail::DualResidualResult dual_residual
+            = compute_dual_infeasibility_(trajectory.active());
+        residuals.linear_ok = dual_residual.ok;
+        residuals.max_dual_inf = dual_residual.inf_norm;
     }
 
     bool postsolve_residual_metrics_finite_(const PostsolveResiduals& residuals) const
