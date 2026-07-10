@@ -256,6 +256,26 @@ endfunction()
 
 if(MINISOLVER_BUILD_TOOLS)
     add_minisolver_bench(benchmark_suite tools/benchmark_suite/benchmark_suite.cpp)
+    set(MINISOLVER_BENCHMARK_BUILD_INFO_DIR "${CMAKE_BINARY_DIR}/generated_benchmark")
+    set(MINISOLVER_BENCHMARK_BUILD_INFO
+        "${MINISOLVER_BENCHMARK_BUILD_INFO_DIR}/benchmark_build_info.h")
+    add_custom_target(minisolver_benchmark_build_info
+        COMMAND ${CMAKE_COMMAND}
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -DOUTPUT_FILE=${MINISOLVER_BENCHMARK_BUILD_INFO}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/benchmark_suite/generate_build_info.cmake
+        BYPRODUCTS ${MINISOLVER_BENCHMARK_BUILD_INFO}
+        VERBATIM
+    )
+    add_dependencies(benchmark_suite minisolver_benchmark_build_info)
+    target_include_directories(benchmark_suite PRIVATE ${MINISOLVER_BENCHMARK_BUILD_INFO_DIR})
+    target_compile_definitions(benchmark_suite PRIVATE
+        MINISOLVER_BENCH_BUILD_TYPE="$<CONFIG>"
+        MINISOLVER_BENCH_COMPILER_ID="${CMAKE_CXX_COMPILER_ID}"
+        MINISOLVER_BENCH_COMPILER_VERSION="${CMAKE_CXX_COMPILER_VERSION}"
+        MINISOLVER_BENCH_FAST_MATH=$<BOOL:${MINISOLVER_ENABLE_FAST_MATH}>
+        MINISOLVER_BENCH_NATIVE_ARCH=$<BOOL:${MINISOLVER_ENABLE_NATIVE_ARCH}>
+    )
 
     add_minisolver_bench(fast_inverse_bench tools/fast_inverse_bench/fast_inverse_bench.cpp)
 

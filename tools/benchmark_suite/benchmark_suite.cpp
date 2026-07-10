@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <numeric>
@@ -10,6 +12,7 @@
 
 // Assumes CarModel is generated in include/model/
 #include "../../examples/01_car_tutorial/generated/car_model.h"
+#include "benchmark_build_info.h"
 #include "minisolver/solver/solver.h"
 
 using namespace minisolver;
@@ -26,17 +29,29 @@ struct Result {
     std::string name;
     bool success = false;
     bool metrics_finite = true;
-    int iters = 0;
+    SolverStatus last_status = SolverStatus::UNSOLVED;
+    TerminationReason last_reason = TerminationReason::NONE;
+    std::array<int, 11> status_counts {};
     double success_rate = 0.0;
-    double time_ms = 0.0;
+    double time_mean_ms = 0.0;
+    double time_p50_ms = 0.0;
+    double time_p95_ms = 0.0;
+    double time_p99_ms = 0.0;
+    double time_max_ms = 0.0;
+    double iterations_p50 = 0.0;
+    double iterations_p99 = 0.0;
+    int iterations_max = 0;
     double cost = 0.0;
-    double viol = 0.0;
+    double max_unscaled_primal_inf = 0.0;
+    double max_dual_inf = 0.0;
+    double max_complementarity_inf = 0.0;
 };
 
 struct RunOptions {
     int runs = 100;
     int warmup = 10;
     bool smoke = false;
+    std::string csv_path;
 };
 
 bool parse_nonnegative_int(const char* text, int& value)
@@ -64,11 +79,34 @@ bool parse_options(int argc, char** argv, RunOptions& options)
             } else {
                 options.warmup = value;
             }
+        } else if (arg == "--csv" && i + 1 < argc) {
+            options.csv_path = argv[++i];
         } else {
             return false;
         }
     }
     return options.runs > 0;
+}
+
+double quantile(std::vector<double> values, double probability)
+{
+    std::sort(values.begin(), values.end());
+    const double position = probability * static_cast<double>(values.size() - 1);
+    const auto lower = static_cast<size_t>(std::floor(position));
+    const auto upper = static_cast<size_t>(std::ceil(position));
+    const double fraction = position - static_cast<double>(lower);
+    return values[lower] + fraction * (values[upper] - values[lower]);
+}
+
+const char* matrix_backend_name()
+{
+#if defined(USE_CUSTOM_MATRIX)
+    return "MiniMatrix";
+#elif defined(USE_EIGEN)
+    return "Eigen";
+#else
+    return "Unknown";
+#endif
 }
 
 bool successful_status(SolverStatus status)
@@ -81,6 +119,83 @@ bool acceptable_rti_result(SolverStatus status, const SolverInfo& info)
     const bool nonfatal_status = successful_status(status) || status == SolverStatus::MAX_ITER;
     return nonfatal_status && info.iterations == 1
         && info.termination_reason == TerminationReason::FIXED_ITERATION;
+}
+
+void write_csv_field(std::ostream& out, const std::string& value)
+{
+    out << '"';
+    for (char ch : value) {
+        if (ch == '"') {
+            out << '"';
+        }
+        out << ch;
+    }
+    out << '"';
+}
+
+std::string status_counts_text(const Result& result)
+{
+    std::string text;
+    for (size_t i = 0; i < result.status_counts.size(); ++i) {
+        const int count = result.status_counts[i];
+        if (count == 0) {
+            continue;
+        }
+        if (!text.empty()) {
+            text += ';';
+        }
+        text += status_to_string(static_cast<SolverStatus>(i));
+        text += '=';
+        text += std::to_string(count);
+    }
+    return text;
+}
+
+bool write_csv_report(const std::string& path, const std::vector<BenchmarkCase>& cases,
+    const std::vector<Result>& results, const RunOptions& options)
+{
+    std::ofstream out(path);
+    if (!out) {
+        return false;
+    }
+
+    out << "schema_version,source_commit,source_dirty,matrix_backend,compiler_id,"
+           "compiler_version,build_type,fast_math,native_arch,case,description,runs,warmup,"
+           "success,success_rate,last_status,last_reason,status_counts,time_mean_ms,time_p50_ms,"
+           "time_p95_ms,time_p99_ms,time_max_ms,iterations_p50,iterations_p99,iterations_max,"
+           "cost,max_unscaled_primal_inf,max_dual_inf,max_complementarity_inf\n";
+    out << std::setprecision(17);
+    for (size_t i = 0; i < results.size(); ++i) {
+        const Result& result = results[i];
+        const BenchmarkCase& benchmark_case = cases[i];
+        out << 1 << ',';
+        write_csv_field(out, minisolver::benchmark::source_commit);
+        out << ',' << (minisolver::benchmark::source_dirty ? "true" : "false") << ',';
+        write_csv_field(out, matrix_backend_name());
+        out << ',';
+        write_csv_field(out, MINISOLVER_BENCH_COMPILER_ID);
+        out << ',';
+        write_csv_field(out, MINISOLVER_BENCH_COMPILER_VERSION);
+        out << ',';
+        write_csv_field(out, MINISOLVER_BENCH_BUILD_TYPE);
+        out << ',' << MINISOLVER_BENCH_FAST_MATH << ',' << MINISOLVER_BENCH_NATIVE_ARCH << ',';
+        write_csv_field(out, result.name);
+        out << ',';
+        write_csv_field(out, benchmark_case.description);
+        out << ',' << options.runs << ',' << options.warmup << ','
+            << (result.success ? "true" : "false") << ',' << result.success_rate << ',';
+        write_csv_field(out, status_to_string(result.last_status));
+        out << ',';
+        write_csv_field(out, termination_reason_to_string(result.last_reason));
+        out << ',';
+        write_csv_field(out, status_counts_text(result));
+        out << ',' << result.time_mean_ms << ',' << result.time_p50_ms << ',' << result.time_p95_ms
+            << ',' << result.time_p99_ms << ',' << result.time_max_ms << ','
+            << result.iterations_p50 << ',' << result.iterations_p99 << ',' << result.iterations_max
+            << ',' << result.cost << ',' << result.max_unscaled_primal_inf << ','
+            << result.max_dual_inf << ',' << result.max_complementarity_inf << '\n';
+    }
+    return static_cast<bool>(out);
 }
 
 // --- Scenario Setup ---
@@ -141,6 +256,8 @@ Result run_case(const BenchmarkCase& test_case, const RunOptions& options)
 
     std::vector<double> times;
     times.reserve(options.runs);
+    std::vector<double> iteration_samples;
+    iteration_samples.reserve(options.runs);
     int successful_runs = 0;
 
     Result res;
@@ -168,14 +285,26 @@ Result run_case(const BenchmarkCase& test_case, const RunOptions& options)
             const bool run_success
                 = is_rti ? acceptable_rti_result(status, info) : successful_status(status);
             successful_runs += run_success ? 1 : 0;
+            res.last_status = status;
+            res.last_reason = info.termination_reason;
+            if (valid_solver_status(status)) {
+                res.status_counts[static_cast<size_t>(status)]++;
+            } else {
+                res.metrics_finite = false;
+            }
+            iteration_samples.push_back(static_cast<double>(info.iterations));
+            res.iterations_max = std::max(res.iterations_max, info.iterations);
 
             double total_cost = 0.0;
             for (int k = 0; k <= N; ++k) {
                 total_cost += solver.get_stage_cost(k);
             }
             res.cost = total_cost;
-            res.viol = info.unscaled_primal_inf;
-            res.iters = info.iterations;
+            res.max_unscaled_primal_inf
+                = std::max(res.max_unscaled_primal_inf, info.unscaled_primal_inf);
+            res.max_dual_inf = std::max(res.max_dual_inf, info.dual_inf);
+            res.max_complementarity_inf
+                = std::max(res.max_complementarity_inf, info.complementarity_inf);
             res.metrics_finite = res.metrics_finite && std::isfinite(elapsed_ms)
                 && std::isfinite(total_cost) && std::isfinite(info.primal_inf)
                 && std::isfinite(info.unscaled_primal_inf) && std::isfinite(info.dual_inf)
@@ -184,7 +313,13 @@ Result run_case(const BenchmarkCase& test_case, const RunOptions& options)
     }
 
     double sum = std::accumulate(times.begin(), times.end(), 0.0);
-    res.time_ms = sum / static_cast<double>(options.runs);
+    res.time_mean_ms = sum / static_cast<double>(options.runs);
+    res.time_p50_ms = quantile(times, 0.50);
+    res.time_p95_ms = quantile(times, 0.95);
+    res.time_p99_ms = quantile(times, 0.99);
+    res.time_max_ms = *std::max_element(times.begin(), times.end());
+    res.iterations_p50 = quantile(iteration_samples, 0.50);
+    res.iterations_p99 = quantile(iteration_samples, 0.99);
     res.success_rate = static_cast<double>(successful_runs) / static_cast<double>(options.runs);
     res.success = successful_runs == options.runs && res.metrics_finite;
     return res;
@@ -194,7 +329,7 @@ int main(int argc, char** argv)
 {
     RunOptions options;
     if (!parse_options(argc, argv, options)) {
-        std::cerr << "usage: benchmark_suite [--smoke] [--runs N] [--warmup N]\n";
+        std::cerr << "usage: benchmark_suite [--smoke] [--runs N] [--warmup N] [--csv PATH]\n";
         return 2;
     }
 
@@ -292,14 +427,16 @@ int main(int argc, char** argv)
     std::cout << "\n==============================================================================="
                  "===========================================================\n";
     std::cout << std::left << std::setw(18) << "Archetype" << std::setw(35)
-              << "Configuration Summary" << std::setw(12) << "Time(ms)" << std::setw(12)
-              << "Success" << std::setw(8) << "Iters" << std::setw(10) << "Status" << std::setw(12)
-              << "Cost" << std::setw(10) << "MaxViol"
+              << "Configuration Summary" << std::setw(11) << "P50(ms)" << std::setw(11) << "P99(ms)"
+              << std::setw(10) << "Success" << std::setw(8) << "ItMax" << std::setw(10) << "Status"
+              << std::setw(12) << "Cost" << std::setw(10) << "MaxViol"
               << "\n";
     std::cout << "---------------------------------------------------------------------------------"
                  "---------------------------------------------------------\n";
 
     bool all_passed = true;
+    std::vector<Result> results;
+    results.reserve(cases.size());
     for (const auto& c : cases) {
         Result r = run_case(c, options);
         all_passed = all_passed && r.success;
@@ -310,15 +447,21 @@ int main(int argc, char** argv)
         }
 
         std::cout << std::left << std::setw(18) << r.name << std::setw(35) << c.description
-                  << std::fixed << std::setprecision(3) << std::setw(12) << r.time_ms
-                  << std::setw(12) << r.success_rate << std::setw(8) << r.iters << std::setw(10)
-                  << status_str << std::scientific << std::setprecision(2) << std::setw(12)
-                  << r.cost << std::scientific << std::setprecision(1) << std::setw(10) << r.viol
-                  << "\n";
+                  << std::fixed << std::setprecision(3) << std::setw(11) << r.time_p50_ms
+                  << std::setw(11) << r.time_p99_ms << std::setw(10) << r.success_rate
+                  << std::setw(8) << r.iterations_max << std::setw(10) << status_str
+                  << std::scientific << std::setprecision(2) << std::setw(12) << r.cost
+                  << std::scientific << std::setprecision(1) << std::setw(10)
+                  << r.max_unscaled_primal_inf << "\n";
+        results.push_back(r);
     }
     std::cout << "\n==============================================================================="
                  "===========================================================\n";
 
+    if (!options.csv_path.empty() && !write_csv_report(options.csv_path, cases, results, options)) {
+        std::cerr << "failed to write benchmark CSV: " << options.csv_path << "\n";
+        return 3;
+    }
     std::cout << "benchmark_gate=" << (all_passed ? "PASS" : "FAIL") << "\n";
     return all_passed ? 0 : 1;
 }
