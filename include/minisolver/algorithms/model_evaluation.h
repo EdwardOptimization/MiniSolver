@@ -261,6 +261,7 @@ namespace detail {
     void evaluate_soc_constraints(const Knot& active_kp, Knot& trial_kp, const SolverConfig& config)
     {
         update_soft_constraint_weights<Model>(trial_kp);
+        apply_soft_constraint_weight_scaling<Model>(trial_kp, config);
         if constexpr (has_compute_soc_constraints<Model, Knot>::value) {
             Model::template compute_soc_constraints<double>(active_kp, trial_kp);
             apply_soc_constraint_row_scaling<Model>(trial_kp, config);
@@ -334,6 +335,7 @@ namespace detail {
 
         evaluate_true_constraints<Model>(kp, is_terminal);
         apply_constraint_row_scaling<Model>(kp, config, refresh_auto_constraint_scaling);
+        apply_soft_constraint_weight_scaling<Model>(kp, config);
     }
 
 } // namespace detail

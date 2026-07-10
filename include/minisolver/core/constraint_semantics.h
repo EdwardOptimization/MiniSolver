@@ -1,5 +1,6 @@
 #pragma once
 
+#include "minisolver/core/model_traits.h"
 #include "minisolver/core/solver_options.h"
 #include <algorithm>
 #include <cmath>
@@ -129,6 +130,32 @@ template <typename Model, typename Knot> void update_soft_constraint_weights(Kno
         }
     } else {
         (void)kp;
+    }
+}
+
+template <typename Model, typename Knot>
+void apply_soft_constraint_weight_scaling(Knot& kp, const SolverConfig& config)
+{
+    if constexpr (model_may_have_l1_constraints<Model>()
+        || model_may_have_l2_constraints<Model>()) {
+        const double objective_scale = objective_scaling_active(config) ? kp.objective_scale : 1.0;
+        for (int row = 0; row < Knot::NC; ++row) {
+            const double row_scale
+                = constraint_row_scaling_active(config) ? kp.constraint_row_scale(row) : 1.0;
+            if constexpr (model_may_have_l1_constraints<Model>()) {
+                if (constraint_has_l1<Model>(row)) {
+                    kp.l1_weight(row) *= objective_scale / row_scale;
+                }
+            }
+            if constexpr (model_may_have_l2_constraints<Model>()) {
+                if (constraint_has_l2<Model>(row)) {
+                    kp.l2_weight(row) *= objective_scale / (row_scale * row_scale);
+                }
+            }
+        }
+    } else {
+        (void)kp;
+        (void)config;
     }
 }
 

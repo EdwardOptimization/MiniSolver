@@ -471,6 +471,115 @@ struct RowScaledMixedSoftMetricModel {
     }
 };
 
+template <bool HasL1, bool HasL2> struct SoftScalingEquivalenceModel {
+    static const int NX = 1;
+    static const int NU = 1;
+    static const int NC = 1;
+    static const int NP = 0;
+
+    static constexpr std::array<const char*, NX> state_names = { "x" };
+    static constexpr std::array<const char*, NU> control_names = { "u" };
+    static constexpr std::array<const char*, NP> param_names = {};
+    static constexpr std::array<bool, NC> constraint_has_l1 = { HasL1 };
+    static constexpr std::array<bool, NC> constraint_has_l2 = { HasL2 };
+    static constexpr bool any_l1_constraints = HasL1;
+    static constexpr bool any_l2_constraints = HasL2;
+    static constexpr double raw_l1_weight = HasL1 ? (HasL2 ? 0.05 : 0.1) : 0.0;
+    static constexpr double raw_l2_weight = HasL2 ? (HasL1 ? 0.005 : 0.01) : 0.0;
+
+    template <typename T>
+    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.l1_weight(0) = T(raw_l1_weight);
+        kp.l2_weight(0) = T(raw_l2_weight);
+    }
+
+    template <typename T>
+    static MSVec<T, NX> integrate(
+        const MSVec<T, NX>& x, const MSVec<T, NU>&, const MSVec<T, NP>&, double, IntegratorType)
+    {
+        return x;
+    }
+
+    template <typename T>
+    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    {
+        kp.f_resid = kp.x;
+        kp.A.setIdentity();
+        kp.B.setZero();
+    }
+
+    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.g_val(0) = T(10.0) * kp.u(0);
+        kp.C.setZero();
+        kp.D(0, 0) = T(10.0);
+    }
+
+    template <typename T> static void compute_terminal_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.g_val.setZero();
+        kp.C.setZero();
+        kp.D.setZero();
+    }
+
+    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        const T error = kp.u(0) - T(2.0);
+        kp.cost = T(0.5) * error * error;
+        kp.q.setZero();
+        kp.r(0) = error;
+        kp.Q.setZero();
+        kp.R(0, 0) = T(1.0);
+        kp.H.setZero();
+    }
+
+    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        compute_cost_gn(kp);
+    }
+
+    template <typename T> static void compute_terminal_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.cost = T(0.0);
+        kp.q.setZero();
+        kp.r.setZero();
+        kp.Q.setZero();
+        kp.R.setZero();
+        kp.H.setZero();
+    }
+
+    template <typename T> static void compute_terminal_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        compute_terminal_cost_gn(kp);
+    }
+};
+
+template <typename Model> double solve_soft_scaling_equivalence(ConstraintScalingMethod scaling)
+{
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.constraint_scaling = scaling;
+    config.max_iters = 80;
+    config.tol_con = 1e-8;
+    config.tol_dual = 1e-8;
+    config.tol_mu = 1e-7;
+    config.mu_final = 1e-8;
+
+    MiniSolver<Model, 2> solver(1, Backend::CPU_SERIAL, config);
+    EXPECT_EQ(solver.set_initial_state("x", 0.0), ApiStatus::OK);
+    EXPECT_EQ(solver.set_state_guess(1, 0, 0.0), ApiStatus::OK);
+    EXPECT_EQ(solver.set_control_guess(0, 0, 0.0), ApiStatus::OK);
+
+    const SolverStatus status = solver.solve();
+    EXPECT_TRUE(status == SolverStatus::OPTIMAL || status == SolverStatus::FEASIBLE)
+        << status_to_string(status);
+
+    double control = 0.0;
+    EXPECT_EQ(solver.get_control(0, 0, control), ApiStatus::OK);
+    return control;
+}
+
 struct ScalingBaselineReport {
     SolverStatus status = SolverStatus::UNSOLVED;
     SolverInfo info;
@@ -679,6 +788,51 @@ TEST(ScalingRegressionTest, MixedSoftUnscaledResidualScalesSharedRelaxation)
     EXPECT_NEAR(report.info.unscaled_primal_inf, 0.0, 1e-7)
         << "The shared mixed relaxation term, s - soft_s, must be transformed back "
            "through the inverse row scale.";
+}
+
+TEST(ScalingRegressionTest, RowScalingTransformsMixedSoftWeightsToPreserveRawPenalty)
+{
+    using Model = SoftScalingEquivalenceModel<true, true>;
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.constraint_scaling = ConstraintScalingMethod::ROW_INF_NORM;
+
+    KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
+    kp.set_zero();
+    detail::evaluate_model_stage<Model>(kp, config, 0.1, false, true);
+
+    ASSERT_NEAR(kp.constraint_row_scale(0), 0.1, 1e-12);
+    EXPECT_NEAR(kp.l1_weight(0), Model::raw_l1_weight / 0.1, 1e-12);
+    EXPECT_NEAR(kp.l2_weight(0), Model::raw_l2_weight / (0.1 * 0.1), 1e-12);
+}
+
+TEST(ScalingRegressionTest, RowScalingPreservesPureAndMixedSoftConstraintOptima)
+{
+    const double l1_unscaled
+        = solve_soft_scaling_equivalence<SoftScalingEquivalenceModel<true, false>>(
+            ConstraintScalingMethod::NONE);
+    const double l1_scaled
+        = solve_soft_scaling_equivalence<SoftScalingEquivalenceModel<true, false>>(
+            ConstraintScalingMethod::ROW_INF_NORM);
+    const double l2_unscaled
+        = solve_soft_scaling_equivalence<SoftScalingEquivalenceModel<false, true>>(
+            ConstraintScalingMethod::NONE);
+    const double l2_scaled
+        = solve_soft_scaling_equivalence<SoftScalingEquivalenceModel<false, true>>(
+            ConstraintScalingMethod::ROW_INF_NORM);
+    const double mixed_unscaled
+        = solve_soft_scaling_equivalence<SoftScalingEquivalenceModel<true, true>>(
+            ConstraintScalingMethod::NONE);
+    const double mixed_scaled
+        = solve_soft_scaling_equivalence<SoftScalingEquivalenceModel<true, true>>(
+            ConstraintScalingMethod::ROW_INF_NORM);
+
+    EXPECT_NEAR(l1_unscaled, 1.0, 5e-4);
+    EXPECT_NEAR(l1_scaled, l1_unscaled, 5e-4);
+    EXPECT_NEAR(l2_unscaled, 1.0, 5e-4);
+    EXPECT_NEAR(l2_scaled, l2_unscaled, 5e-4);
+    EXPECT_NEAR(mixed_unscaled, 1.0, 5e-4);
+    EXPECT_NEAR(mixed_scaled, mixed_unscaled, 5e-4);
 }
 
 TEST(ScalingRegressionTest, AutomaticScalingRejectsInvalidScaleBounds)

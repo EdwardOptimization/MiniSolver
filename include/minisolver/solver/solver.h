@@ -2223,6 +2223,7 @@ private:
         auto& traj = trajectory.active();
         for (int k = 0; k <= N; ++k) {
             detail::update_soft_constraint_weights<Model>(traj[k]);
+            detail::apply_soft_constraint_weight_scaling<Model>(traj[k], config);
         }
     }
 

@@ -69,6 +69,7 @@ struct InitializationKernel {
         Knot& kp, int i, double mu, const SolverConfig& config = SolverConfig())
     {
         update_soft_constraint_weights<Model>(kp);
+        apply_soft_constraint_weight_scaling<Model>(kp, config);
         double g = kp.g_val(i);
 
         if (hard_constraint_row<Model>(i)) { // Hard Constraint
