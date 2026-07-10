@@ -22,7 +22,7 @@ Coverage matrix:
 In scope:
 
 - Meaning of core tolerances.
-- Which residuals use internal scaled units.
+- Raw-model residual units used by termination when internal scaling is active.
 - Which tolerances participate in strict convergence vs feasible fallback.
 
 Out of scope:
@@ -56,13 +56,13 @@ No owned runtime state; tolerances live in `SolverConfig`.
 
 | ID | Requirement | Evidence status |
 | --- | --- | --- |
-| `NUM-050` | `tol_con` applies to internal primal residual units. | `covered` |
-| `NUM-051` | `tol_dual` applies to internal stationarity residual units. | `covered` |
-| `NUM-052` | `tol_mu` applies to true complementarity residual units. | `covered` |
+| `NUM-050` | `tol_con` applies to the raw-model primal residual used by termination; scaled primal residual remains diagnostic/internal. | `covered` |
+| `NUM-051` | `tol_dual` applies to raw-model stationarity; an objective-scaled internal stationarity residual is divided by the global objective factor before termination. | `covered` |
+| `NUM-052` | `tol_mu` applies to raw-model true complementarity; internal complementarity is divided by the global objective factor before termination. | `covered` |
 | `NUM-053` | Strict `OPTIMAL` requires all strict tolerances and `linear_ok`. | `covered` |
 | `NUM-054` | `feasible_tol_scale` may be used for generic feasible fallback but not for acceptable NMPC primal shortcut when that profile requires `tol_con`. | `covered` |
 | `NUM-055` | `tol_cost` only supports stagnation checks when primal residual is feasible enough. | `covered` |
-| `NUM-056` | Scaled termination tolerances do not by themselves certify raw physical-unit feasibility. | `covered` |
+| `NUM-056` | Internal scaling must not reinterpret user tolerances or change strict/acceptable termination quality in raw model units. | `covered` |
 
 ## Failure Semantics
 
@@ -75,20 +75,20 @@ No owned runtime state; tolerances live in `SolverConfig`.
 ## Numeric And Performance Constraints
 
 - Tolerance checks must remain scalar comparisons.
-- Any future unscaled/physical-unit tolerance must be an explicit new contract,
-  not a hidden reinterpretation of `tol_con`.
+- Model-unit tolerances are distinct from application safety limits in physical
+  units; the latter remain an explicit external policy.
 
 ## Tests And Evidence
 
 | Contract ID | Evidence | Status |
 | --- | --- | --- |
-| `NUM-050` | `tests/test_termination.cpp::TerminationTest.AcceptableNmpcPrimalFeasibleSkipsDirectionFailure`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingNormalizesInternalPrimalMetric` | `covered` |
-| `NUM-051` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.PostsolveRechecksDualResidualAfterLoopOptimal` | `covered` |
-| `NUM-052` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceUsesTrueComplementarityGapSnapshot`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceRejectsLargeTrueComplementarityAtMuFinal` | `covered` |
+| `NUM-050` | `tests/test_termination.cpp::TerminationTest.AcceptableNmpcPrimalFeasibleSkipsDirectionFailure`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingNormalizesInternalPrimalMetric`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesActiveConstraintCentralPath` | `covered` |
+| `NUM-051` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.PostsolveRechecksDualResidualAfterLoopOptimal`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesActiveConstraintCentralPath` | `covered` |
+| `NUM-052` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceUsesTrueComplementarityGapSnapshot`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceRejectsLargeTrueComplementarityAtMuFinal`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesActiveConstraintCentralPath` | `covered` |
 | `NUM-053` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceUsesTrueComplementarityGapSnapshot`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceUsesKktComplementarityNotBarrierTarget` | `covered` |
 | `NUM-054` | `tests/test_termination.cpp::TerminationTest.AcceptableNmpcPrimalFeasibleSkipsDirectionFailure`, `tests/test_termination.cpp::TerminationTest.AcceptableNmpcCallbackDoesNotSkipDirectionSolve` | `covered` |
 | `NUM-055` | `tests/test_bugfixes.cpp::BugfixTest.CostStagnationNotGatedOnMuFinal`, `tests/test_termination.cpp::TerminationTest.GenericInsufficientProgressReasonDoesNotPretendCostStagnation` | `covered` |
-| `NUM-056` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingNormalizesInternalPrimalMetric`, docs | `covered` |
+| `NUM-056` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesActiveConstraintCentralPath`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesTrajectoryOptimum` | `covered` |
 
 ## Open Gaps
 

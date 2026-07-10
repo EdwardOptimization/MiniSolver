@@ -46,13 +46,13 @@ Out of scope:
 | --- | --- | --- |
 | Updated `mu` | Barrier value for next iteration. | Solver route/Riccati |
 | Mehrotra target `mu` | Corrector target. | Solver route/Riccati |
-| `SolverInfo::mu` | Final diagnostic. | User/tests |
+| `SolverInfo::mu` | Final barrier value in raw `SolverConfig` units. | User/tests |
 
 ## Owned State
 
 | State | Owner | Lifetime |
 | --- | --- | --- |
-| `SolveState::mu` | `MOD-CORE-TYPES` | Solver algorithmic state. |
+| `SolveState::mu` | `MOD-CORE-TYPES` | Internal solver units; multiplied by the active objective factor. |
 
 ## Contract IDs
 
@@ -62,9 +62,10 @@ Out of scope:
 | `BARR-002` | Monotone strategy decreases `mu` only when centrality residual is ready. | `covered` |
 | `BARR-003` | Adaptive strategy targets a safety-scaled average complementarity gap while not increasing `mu`. | `covered` |
 | `BARR-004` | Mehrotra strategy computes target `mu` from affine complementarity and centering policy. | `covered` |
-| `BARR-005` | `mu` must not be decreased below `mu_final`. | `covered` |
+| `BARR-005` | Internal `mu` must not be decreased below `objective_scale * mu_final`. | `covered` |
 | `BARR-006` | Barrier decrease must notify globalization strategies that depend on barrier history. | `covered` |
 | `BARR-007` | Warm-start `mu` reuse must be clamped to valid config bounds. | `covered` |
+| `BARR-008` | Objective scaling multiplies internal `mu_init`, `mu_final`, restoration `mu`, warm-start bounds, and all barrier-strategy targets by the same horizon-wide objective factor; public config/info values remain raw. | `covered` |
 
 ## Failure Semantics
 
@@ -88,9 +89,10 @@ Out of scope:
 | `BARR-002` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.MonotoneBarrierDecreaseWaitsForCentralityReadiness` | `covered` |
 | `BARR-003` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.AdaptiveBarrierTargetsSafeAverageGapWithoutIncreasing` | `covered` |
 | `BARR-004` | `tests/test_bugfixes.cpp::BugfixTest.MehrotraMuAffIncludesL1SoftPair`, `tests/test_bugfixes.cpp::BugfixTest.MehrotraAffineMuUsesSeparatePrimalAndDualStepLengths` | `covered` |
-| `BARR-005` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.BarrierUpdateDoesNotDecreaseBelowMuFinal` | `covered` |
+| `BARR-005` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.BarrierUpdateDoesNotDecreaseBelowMuFinal`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.BarrierUpdateUsesCallerProvidedInternalFloor` | `covered` |
 | `BARR-006` | `tests/test_bugfixes.cpp::BugfixTest.FilterLineSearchClearsFilterOnBarrierUpdate`, `tests/test_bugfixes.cpp::BugfixTest.MeritLineSearchResetsNuOnBarrierUpdate` | `covered` |
 | `BARR-007` | `tests/test_config_regressions.cpp::ConfigRegressionTest.DefaultWarmStartResetsBarrierAndRegularization`, `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartCanReusePreviousBarrier`, `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartCanUseComplementarityGapBarrier`, `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartInvalidPrimalDualFallsBackToMuInit` | `covered` |
+| `BARR-008` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesActiveConstraintCentralPath`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.BarrierUpdateUsesCallerProvidedInternalFloor` | `covered` |
 
 ## Open Gaps
 

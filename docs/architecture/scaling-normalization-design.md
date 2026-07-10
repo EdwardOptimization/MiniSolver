@@ -174,21 +174,18 @@ The packet convention is:
 
 ## Tolerance Semantics
 
-`tol_con`, `tol_dual`, and `tol_mu` are interpreted in the solver's internal
-units:
+`tol_con`, `tol_dual`, and `tol_mu` retain raw-model meaning when scaling is
+enabled:
 
-- With scaling disabled, internal constraint residual units equal user model
-  units.
-- With constraint or problem scaling enabled, `tol_con` applies to the scaled
-  constraint residual and unscaled dynamics defects. `SolverInfo::primal_inf`
-  reports this internal metric.
-- `SolverInfo::unscaled_primal_inf` reports the raw model constraint residual
-  plus slacks transformed back to user units where row scaling is active.
-- `tol_dual` applies to stationarity residuals built from the active internal
-  cost and constraint packets. Objective scaling can therefore change the
-  stationarity residual magnitude by design.
-- `tol_mu` applies to the primal-dual complementarity quantities in the active
-  internal slack/dual units.
+- `tol_con` applies to `unscaled_primal_inf`; scaled primal residuals remain
+  available for internal algorithms and diagnostics.
+- `tol_dual` applies after the internal stationarity residual is divided by the
+  horizon-wide objective factor.
+- `tol_mu` applies after true complementarity is divided by the horizon-wide
+  objective factor.
+- `mu_init`, `mu_final`, `restoration_mu`, and `SolverInfo::mu` remain in public
+  raw-problem units. `SolveState::mu` is multiplied by the objective factor so
+  the barrier subproblem and central path remain equivalent.
 
 User-facing state, control, parameter values, and `get_stage_cost()` remain
 unscaled. A final report should always inspect both `primal_inf` and
@@ -197,10 +194,10 @@ termination, while the latter explains physical feasibility.
 
 The primal-equivalence contract is numerical, not bitwise: scaled and unscaled
 solves must converge to the same `x/u` within the requested solver tolerances.
-Because termination currently uses internal dual and complementarity units,
-status/iteration count may differ. Raw-unit stationarity and complementarity
-reporting are follow-up work and must be completed before making stronger
-physical-unit certification claims.
+Iteration count may differ because conditioning and search directions differ,
+but strict/acceptable termination quality is evaluated in raw model units.
+Dedicated raw stationarity/complementarity fields in `SolverInfo` remain useful
+follow-up diagnostics.
 
 Current limitation: dynamics defects are not coordinate-scaled. Full
 state/control/parameter scaling is a later stage because it must transform
