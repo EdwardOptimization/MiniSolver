@@ -114,4 +114,5 @@ jobs:
         working-directory: build
         run: |
           cmake --build . --config ${{ matrix.build_type }} --target benchmark_suite -- -j"$(nproc)"
-          ./benchmark_suite --smoke
+          ./benchmark_suite --smoke --csv benchmark-smoke.csv
+          python3 -c 'import sys; sys.path.insert(0, "../tools/benchmark_suite"); from check_realtime_report import read_report; report = read_report("benchmark-smoke.csv"); assert len(report["cases"]) == 9'
