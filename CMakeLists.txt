@@ -339,6 +339,8 @@ if(MINISOLVER_BUILD_TESTS)
     add_minisolver_python_test(test_minimodel_model_safety tests/minimodel/test_model_safety.py)
     add_minisolver_python_test(
         test_realtime_report_checker tests/test_realtime_report_checker.py)
+    add_minisolver_python_test(
+        test_paired_realtime_runner tests/test_paired_realtime_runner.py)
 endif()
 
 if(MINISOLVER_BUILD_TESTS OR MINISOLVER_BUILD_TOOLS)
