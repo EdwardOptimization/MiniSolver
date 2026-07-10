@@ -31,6 +31,26 @@ status counts, success rate, solve-time and iteration quantiles, and final
 quality maxima. A dirty report is useful for development but is not release
 evidence.
 
+Validate seven or more interleaved baseline/candidate report pairs with:
+
+```bash
+python3 tools/benchmark_suite/check_realtime_report.py \
+  --manifest tools/benchmark_suite/realtime_gate.example.json \
+  --baseline /tmp/baseline-0.csv --candidate /tmp/candidate-0.csv \
+  --baseline /tmp/baseline-1.csv --candidate /tmp/candidate-1.csv \
+  --baseline /tmp/baseline-2.csv --candidate /tmp/candidate-2.csv \
+  --baseline /tmp/baseline-3.csv --candidate /tmp/candidate-3.csv \
+  --baseline /tmp/baseline-4.csv --candidate /tmp/candidate-4.csv \
+  --baseline /tmp/baseline-5.csv --candidate /tmp/candidate-5.csv \
+  --baseline /tmp/baseline-6.csv --candidate /tmp/candidate-6.csv \
+  --output /tmp/realtime-gate.json
+```
+
+The checker returns `0` for pass, `1` for a comparable but failed gate, and `2`
+for invalid or incomparable evidence. Copy
+`realtime_gate.example.json`, bind it to the actual target/backend, and add
+target-specific absolute budgets before using it as release evidence.
+
 ## Microbenchmarks
 
 * `matrix_kernel_bench/`: fixed-size matrix kernel benchmark.

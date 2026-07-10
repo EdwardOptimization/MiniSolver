@@ -42,6 +42,10 @@ Quantitative timing and release evidence follows
 owns only the portable `RT-G0` smoke; target timing claims require pinned-host
 or target-bound evidence.
 
+The paired report checker's schema, identity, quality-precedence, bootstrap, and
+deadline decisions are covered by `test_realtime_report_checker` in normal
+CTest.
+
 ## Required Matrix
 
 ### Backends

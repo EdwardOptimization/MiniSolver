@@ -105,7 +105,8 @@ on the actual deployment target or a documented equivalent.
    required cases and add a short CI smoke mode.
 2. Done: emit stable CSV records with quantiles, status counts, residuals,
    iterations, and build identity.
-3. Add a standard-library-only paired-report checker and target-manifest schema.
+3. Done: add a standard-library-only paired-report checker and target-manifest
+   schema.
 4. Add a pinned-host baseline/candidate runner; keep cross-solver data in
    MiniSolver-Bench.
 5. Add target resource gates for binary size, stack, and embedded build profile
@@ -123,4 +124,9 @@ on the actual deployment target or a documented equivalent.
   iteration quantiles, cost, and residual maxima.
 - A report alone is not `RT-G1`: the paired baseline/candidate checker and
   pinned-host execution discipline are still required.
+- The paired checker now rejects dirty, malformed, case-mismatched, or
+  build-incomparable inputs; enforces quality/cost and target deadline gates;
+  and uses deterministic bootstrap confidence for relative p50/p99 decisions.
+- The pinned-host interleaved baseline/candidate runner is still required before
+  an actual `RT-G1` qualification can be recorded.
 - No target manifest or hard-realtime qualification artifact exists yet.
