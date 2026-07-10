@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minisolver.dev/schemas/realtime-gate-v1.json",
+  "title": "MiniSolver Realtime Gate Manifest",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "target_id",
+    "target",
+    "minimum_paired_batches",
+    "relative",
+    "quality"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "target_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "cpu_or_mcu",
+        "clock_and_governor",
+        "compiler_and_flags",
+        "matrix_backend"
+      ],
+      "properties": {
+        "cpu_or_mcu": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clock_and_governor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "compiler_and_flags": {
+          "type": "string",
+          "minLength": 1
+        },
+        "matrix_backend": {
+          "enum": ["Eigen", "MiniMatrix"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "minimum_paired_batches": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "bootstrap_samples": {
+      "type": "integer",
+      "minimum": 100
+    },
+    "require_clean": {
+      "type": "boolean"
+    },
+    "relative": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["max_ratio"],
+        "properties": {
+          "max_ratio": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "quality": {
+      "$ref": "#/$defs/qualitySection"
+    },
+    "absolute": {
+      "type": "object",
+      "properties": {
+        "cases": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/absoluteGate"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "qualityGate": {
+      "type": "object",
+      "properties": {
+        "min_success_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "max_unscaled_primal_inf": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_dual_inf": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_complementarity_inf": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_iterations": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_cost_normalized_increase": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "qualitySection": {
+      "type": "object",
+      "properties": {
+        "defaults": {
+          "$ref": "#/$defs/qualityGate"
+        },
+        "cases": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/qualityGate"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "absoluteGate": {
+      "type": "object",
+      "required": ["control_period_ms", "max_p99_ms", "max_observed_ms"],
+      "properties": {
+        "control_period_ms": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "max_p99_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_observed_ms": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

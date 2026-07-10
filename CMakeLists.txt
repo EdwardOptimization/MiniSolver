@@ -337,6 +337,8 @@ if(MINISOLVER_BUILD_TESTS)
     add_minisolver_python_test(test_minimodel_residual_costs tests/minimodel/test_residual_costs.py)
     add_minisolver_python_test(test_minimodel_terminal tests/minimodel/test_terminal.py)
     add_minisolver_python_test(test_minimodel_model_safety tests/minimodel/test_model_safety.py)
+    add_minisolver_python_test(
+        test_realtime_report_checker tests/test_realtime_report_checker.py)
 endif()
 
 if(MINISOLVER_BUILD_TESTS OR MINISOLVER_BUILD_TOOLS)

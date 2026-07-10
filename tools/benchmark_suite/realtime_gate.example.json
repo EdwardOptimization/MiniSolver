@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "target_id": "replace-with-pinned-target-id",
+  "target": {
+    "cpu_or_mcu": "replace-with-cpu-or-mcu",
+    "clock_and_governor": "replace-with-fixed-clock-and-governor",
+    "compiler_and_flags": "replace-with-compiler-and-flags",
+    "matrix_backend": "MiniMatrix"
+  },
+  "minimum_paired_batches": 7,
+  "bootstrap_samples": 10000,
+  "require_clean": true,
+  "relative": {
+    "time_p50_ms": {
+      "max_ratio": 1.03
+    },
+    "time_p99_ms": {
+      "max_ratio": 1.05
+    }
+  },
+  "quality": {
+    "defaults": {
+      "min_success_rate": 1.0,
+      "max_unscaled_primal_inf": 0.0001
+    },
+    "cases": {}
+  },
+  "absolute": {
+    "cases": {}
+  }
+}
