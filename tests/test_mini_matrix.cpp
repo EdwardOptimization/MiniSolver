@@ -411,6 +411,19 @@ TEST(MiniMatrixTest, Kernel_HasNanAndAllFiniteBoundaryCases)
     EXPECT_FALSE(matrix::has_nan(A)) << "Inf is non-finite but not NaN";
 }
 
+TEST(MiniMatrixTest, NormInfPreservesNonFiniteEvidence)
+{
+    MiniMatrix<double, 2, 1> v;
+    v.setZero();
+
+    v(0) = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(MatOps::is_finite_scalar(matrix::norm_inf(v)));
+
+    v.setZero();
+    v(1) = std::numeric_limits<double>::infinity();
+    EXPECT_FALSE(MatOps::is_finite_scalar(matrix::norm_inf(v)));
+}
+
 TEST(MiniMatrixTest, EigenLikeBlocksForIntegratorCompatibility)
 {
     MiniMatrix<double, 4, 1> v;

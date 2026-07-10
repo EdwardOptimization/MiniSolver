@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 namespace minisolver {
 
@@ -531,7 +532,11 @@ namespace matrix {
     {
         double max_val = 0.0;
         for (int i = 0; i < Mat::Rows * Mat::Cols; ++i) {
-            max_val = std::max(max_val, std::abs(static_cast<double>(m.data[i])));
+            const double value = std::abs(static_cast<double>(m.data[i]));
+            if (!is_finite_scalar(value)) {
+                return std::numeric_limits<double>::infinity();
+            }
+            max_val = std::max(max_val, value);
         }
         return max_val;
     }

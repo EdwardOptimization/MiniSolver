@@ -243,6 +243,36 @@ struct SingularImplicitJacobianModel {
     }
 };
 
+struct NonFiniteImplicitDynamicsModel {
+    static const int NX = 1;
+    static const int NU = 1;
+    static const int NC = 0;
+    static const int NP = 0;
+
+    static constexpr std::array<const char*, NX> state_names = { "x" };
+    static constexpr std::array<const char*, NU> control_names = { "u" };
+    static constexpr std::array<const char*, NP> param_names = {};
+
+    template <typename T>
+    static MSVec<T, NX> dynamics_continuous(
+        const MSVec<T, NX>& /*x*/, const MSVec<T, NU>& /*u*/, const MSVec<T, NP>& /*p*/)
+    {
+        MSVec<T, NX> xdot;
+        xdot(0) = std::numeric_limits<T>::quiet_NaN();
+        return xdot;
+    }
+
+    template <typename T>
+    static ContinuousJacobians<T, NX, NU> jacobian_continuous(
+        const MSVec<T, NX>& /*x*/, const MSVec<T, NU>& /*u*/, const MSVec<T, NP>& /*p*/)
+    {
+        ContinuousJacobians<T, NX, NU> jac;
+        jac.Jx.setZero();
+        jac.Ju.setZero();
+        return jac;
+    }
+};
+
 TEST(ImplicitIntegratorTest, SingularJacobianMarksDynamicsInvalid)
 {
     KnotPoint<double, 1, 1, 0, 0> kp;
@@ -254,6 +284,20 @@ TEST(ImplicitIntegratorTest, SingularJacobianMarksDynamicsInvalid)
 
     EXPECT_TRUE(MatOps::has_nan(kp.A));
     EXPECT_TRUE(MatOps::has_nan(kp.B));
+}
+
+TEST(ImplicitIntegratorTest, NonFiniteDynamicsCannotReportNewtonSuccess)
+{
+    KnotPoint<double, 1, 1, 0, 0> kp;
+    kp.set_zero();
+    kp.x(0) = 2.0;
+
+    ImplicitIntegrator<NonFiniteImplicitDynamicsModel>::compute_dynamics(
+        kp, IntegratorType::EULER_IMPLICIT, 0.1);
+
+    EXPECT_FALSE(MatOps::all_finite(kp.f_resid));
+    EXPECT_FALSE(MatOps::all_finite(kp.A));
+    EXPECT_FALSE(MatOps::all_finite(kp.B));
 }
 
 TEST(ImplicitIntegratorTest, RejectsUnsupportedDirectIntegratorType)
