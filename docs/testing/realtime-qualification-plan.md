@@ -110,8 +110,8 @@ on the actual deployment target or a documented equivalent.
 4. Done: add a CPU-affined pinned-host runner that alternates
    baseline/candidate order, preserves per-batch artifacts, and invokes the
    paired checker; keep cross-solver data in MiniSolver-Bench.
-5. Add target resource gates for binary size, stack, and embedded build profile
-   before making embedded or hard-realtime release claims.
+5. Deferred: add deployment-specific binary, stack, and deadline gates only
+   after a concrete target and budgets are selected.
 
 ## Current Status
 
@@ -133,6 +133,8 @@ on the actual deployment target or a documented equivalent.
 - A seven-pair same-binary calibration passes; an intentionally shortened
   two-pair run produced false regressions, confirming that release runs must not
   reduce `minimum_paired_batches` for convenience.
-- No baseline-vs-candidate release qualification has been recorded yet; the
-  same-binary calibration validates the harness only.
+- A baseline-vs-candidate RT-G1 run covers the final embedded/runtime refactor
+  from `4303b37` to `a926e26`: seven alternating batches, exact quality parity,
+  and no statistically supported p50/p99 regression. Evidence is retained in
+  [`evidence/rt-g1-4303b37-a926e26/`](evidence/rt-g1-4303b37-a926e26/).
 - No target manifest or hard-realtime qualification artifact exists yet.
