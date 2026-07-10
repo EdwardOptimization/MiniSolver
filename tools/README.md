@@ -51,6 +51,23 @@ for invalid or incomparable evidence. Copy
 `realtime_gate.example.json`, bind it to the actual target/backend, and add
 target-specific absolute budgets before using it as release evidence.
 
+For a real paired run, use the CPU-affined interleaving runner instead of
+assembling report arguments manually:
+
+```bash
+python3 tools/benchmark_suite/run_paired_realtime.py \
+  --baseline-executable /path/to/baseline/benchmark_suite \
+  --candidate-executable /path/to/candidate/benchmark_suite \
+  --manifest /path/to/target-realtime-gate.json \
+  --output-dir /path/to/new-qualification-directory \
+  --cpu 3 --batches 7 --runs 1000 --warmup 100
+```
+
+The output directory must not already exist. It contains host/run metadata,
+executable hashes, every CSV and stdout log, `checker.log`, and `gate.json`.
+Do not treat a same-binary run as a performance result; it calibrates the
+harness and noise floor only.
+
 ## Microbenchmarks
 
 * `matrix_kernel_bench/`: fixed-size matrix kernel benchmark.

@@ -107,8 +107,9 @@ on the actual deployment target or a documented equivalent.
    iterations, and build identity.
 3. Done: add a standard-library-only paired-report checker and target-manifest
    schema.
-4. Add a pinned-host baseline/candidate runner; keep cross-solver data in
-   MiniSolver-Bench.
+4. Done: add a CPU-affined pinned-host runner that alternates
+   baseline/candidate order, preserves per-batch artifacts, and invokes the
+   paired checker; keep cross-solver data in MiniSolver-Bench.
 5. Add target resource gates for binary size, stack, and embedded build profile
    before making embedded or hard-realtime release claims.
 
@@ -127,6 +128,11 @@ on the actual deployment target or a documented equivalent.
 - The paired checker now rejects dirty, malformed, case-mismatched, or
   build-incomparable inputs; enforces quality/cost and target deadline gates;
   and uses deterministic bootstrap confidence for relative p50/p99 decisions.
-- The pinned-host interleaved baseline/candidate runner is still required before
-  an actual `RT-G1` qualification can be recorded.
+- The pinned-host runner records executable hashes, CPU affinity, host/governor
+  data, alternating execution order, per-batch CSV/logs, and checker output.
+- A seven-pair same-binary calibration passes; an intentionally shortened
+  two-pair run produced false regressions, confirming that release runs must not
+  reduce `minimum_paired_batches` for convenience.
+- No baseline-vs-candidate release qualification has been recorded yet; the
+  same-binary calibration validates the harness only.
 - No target manifest or hard-realtime qualification artifact exists yet.

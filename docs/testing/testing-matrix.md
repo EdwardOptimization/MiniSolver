@@ -43,8 +43,9 @@ owns only the portable `RT-G0` smoke; target timing claims require pinned-host
 or target-bound evidence.
 
 The paired report checker's schema, identity, quality-precedence, bootstrap, and
-deadline decisions are covered by `test_realtime_report_checker` in normal
-CTest.
+deadline decisions are covered by `test_realtime_report_checker`. CPU affinity,
+alternating execution order, artifacts, and process-failure semantics are
+covered by `test_paired_realtime_runner`. Both run in normal CTest.
 
 ## Required Matrix
 
