@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
@@ -23,15 +24,64 @@ struct BenchmarkCase {
 
 struct Result {
     std::string name;
-    bool success;
-    int iters;
-    double time_ms;
-    double deriv_avg;
-    double solve_avg;
-    double ls_avg;
-    double cost;
-    double viol;
+    bool success = false;
+    bool metrics_finite = true;
+    int iters = 0;
+    double success_rate = 0.0;
+    double time_ms = 0.0;
+    double cost = 0.0;
+    double viol = 0.0;
 };
+
+struct RunOptions {
+    int runs = 100;
+    int warmup = 10;
+    bool smoke = false;
+};
+
+bool parse_nonnegative_int(const char* text, int& value)
+{
+    const char* end = text + std::char_traits<char>::length(text);
+    const auto result = std::from_chars(text, end, value);
+    return result.ec == std::errc() && result.ptr == end && value >= 0;
+}
+
+bool parse_options(int argc, char** argv, RunOptions& options)
+{
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--smoke") {
+            options.smoke = true;
+            options.runs = 2;
+            options.warmup = 1;
+        } else if ((arg == "--runs" || arg == "--warmup") && i + 1 < argc) {
+            int value = 0;
+            if (!parse_nonnegative_int(argv[++i], value)) {
+                return false;
+            }
+            if (arg == "--runs") {
+                options.runs = value;
+            } else {
+                options.warmup = value;
+            }
+        } else {
+            return false;
+        }
+    }
+    return options.runs > 0;
+}
+
+bool successful_status(SolverStatus status)
+{
+    return status == SolverStatus::OPTIMAL || status == SolverStatus::FEASIBLE;
+}
+
+bool acceptable_rti_result(SolverStatus status, const SolverInfo& info)
+{
+    const bool nonfatal_status = successful_status(status) || status == SolverStatus::MAX_ITER;
+    return nonfatal_status && info.iterations == 1
+        && info.termination_reason == TerminationReason::FIXED_ITERATION;
+}
 
 // --- Scenario Setup ---
 // Defines a standard obstacle avoidance and lane change scenario
@@ -80,11 +130,9 @@ void setup_scenario(MiniSolver<CarModel, 60>& solver)
 }
 
 // --- Runner ---
-Result run_case(const BenchmarkCase& test_case)
+Result run_case(const BenchmarkCase& test_case, const RunOptions& options)
 {
     const int N = 50;
-    const int NUM_RUNS = 100;
-    const int WARMUP = 10;
     // Instantiate Solver
     MiniSolver<CarModel, 60> solver(N, Backend::CPU_SERIAL, test_case.config);
 
@@ -92,15 +140,13 @@ Result run_case(const BenchmarkCase& test_case)
     solver.rollout_dynamics(); // Initial dynamics propagation
 
     std::vector<double> times;
-    times.reserve(NUM_RUNS);
-    double sum_deriv = 0;
-    double sum_solve = 0;
-    double sum_ls = 0;
+    times.reserve(options.runs);
+    int successful_runs = 0;
 
     Result res;
     res.name = test_case.name;
 
-    for (int i = 0; i < WARMUP + NUM_RUNS; ++i) {
+    for (int i = 0; i < options.warmup + options.runs; ++i) {
         solver.reset(ResetOption::FULL);
         solver.set_dt(0.1);
 
@@ -111,45 +157,47 @@ Result run_case(const BenchmarkCase& test_case)
         SolverStatus status = solver.solve();
         auto end = std::chrono::steady_clock::now();
 
-        if (i >= WARMUP) {
-            times.push_back(std::chrono::duration<double, std::milli>(end - start).count());
-            sum_deriv += solver.get_profile_time_ms("Derivatives");
-            sum_solve += solver.get_profile_time_ms("Linear Solve");
-            sum_ls += solver.get_profile_time_ms("Line Search");
+        if (i >= options.warmup) {
+            const double elapsed_ms
+                = std::chrono::duration<double, std::milli>(end - start).count();
+            times.push_back(elapsed_ms);
 
-            // Capture stats from the final run
-            if (i == WARMUP + NUM_RUNS - 1) {
-                res.success = (status == SolverStatus::OPTIMAL || status == SolverStatus::FEASIBLE);
-                res.iters = solver.get_iteration_count();
+            const SolverInfo& info = solver.get_info();
+            const bool is_rti
+                = test_case.config.termination_profile == TerminationProfile::RTI_FIXED_ITERATION;
+            const bool run_success
+                = is_rti ? acceptable_rti_result(status, info) : successful_status(status);
+            successful_runs += run_success ? 1 : 0;
 
-                // Compute Metrics
-                double max_viol = 0.0;
-                double total_cost = 0.0;
-                for (int k = 0; k <= N; ++k) {
-                    total_cost += solver.get_stage_cost(k);
-                    for (int j = 0; j < CarModel::NC; ++j) {
-                        double v = solver.get_constraint_val(k, j); // Violations are g(x) > 0
-                        if (v > max_viol) {
-                            max_viol = v;
-                        }
-                    }
-                }
-                res.cost = total_cost;
-                res.viol = max_viol;
+            double total_cost = 0.0;
+            for (int k = 0; k <= N; ++k) {
+                total_cost += solver.get_stage_cost(k);
             }
+            res.cost = total_cost;
+            res.viol = info.unscaled_primal_inf;
+            res.iters = info.iterations;
+            res.metrics_finite = res.metrics_finite && std::isfinite(elapsed_ms)
+                && std::isfinite(total_cost) && std::isfinite(info.primal_inf)
+                && std::isfinite(info.unscaled_primal_inf) && std::isfinite(info.dual_inf)
+                && std::isfinite(info.complementarity_inf);
         }
     }
 
     double sum = std::accumulate(times.begin(), times.end(), 0.0);
-    res.time_ms = sum / NUM_RUNS;
-    res.deriv_avg = sum_deriv / NUM_RUNS;
-    res.solve_avg = sum_solve / NUM_RUNS;
-    res.ls_avg = sum_ls / NUM_RUNS;
+    res.time_ms = sum / static_cast<double>(options.runs);
+    res.success_rate = static_cast<double>(successful_runs) / static_cast<double>(options.runs);
+    res.success = successful_runs == options.runs && res.metrics_finite;
     return res;
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    RunOptions options;
+    if (!parse_options(argc, argv, options)) {
+        std::cerr << "usage: benchmark_suite [--smoke] [--runs N] [--warmup N]\n";
+        return 2;
+    }
+
     std::vector<BenchmarkCase> cases;
 
     // 1. TURBO_MPC
@@ -239,34 +287,38 @@ int main()
     cases.push_back({ "SQP_RTI", "Euler + Single Iteration", c8 });
 
     // --- Report Generation ---
+    std::cout << "benchmark_mode=" << (options.smoke ? "smoke" : "full") << " runs=" << options.runs
+              << " warmup=" << options.warmup << "\n";
     std::cout << "\n==============================================================================="
                  "===========================================================\n";
     std::cout << std::left << std::setw(18) << "Archetype" << std::setw(35)
               << "Configuration Summary" << std::setw(12) << "Time(ms)" << std::setw(12)
-              << "Deriv(ms)" << std::setw(12) << "Solve(ms)" << std::setw(12) << "LS(ms)"
-              << std::setw(8) << "Iters" << std::setw(10) << "Status" << std::setw(12) << "Cost"
-              << std::setw(10) << "MaxViol"
+              << "Success" << std::setw(8) << "Iters" << std::setw(10) << "Status" << std::setw(12)
+              << "Cost" << std::setw(10) << "MaxViol"
               << "\n";
     std::cout << "---------------------------------------------------------------------------------"
                  "---------------------------------------------------------\n";
 
+    bool all_passed = true;
     for (const auto& c : cases) {
-        Result r = run_case(c);
+        Result r = run_case(c, options);
+        all_passed = all_passed && r.success;
 
-        std::string status_str = r.success ? "OK" : "FAIL";
+        std::string status_str = r.success ? "PASS" : "FAIL";
         if (c.config.termination_profile == TerminationProfile::RTI_FIXED_ITERATION) {
-            status_str = "RTI"; // RTI always "completes"
+            status_str = r.success ? "RTI" : "FAIL";
         }
 
         std::cout << std::left << std::setw(18) << r.name << std::setw(35) << c.description
                   << std::fixed << std::setprecision(3) << std::setw(12) << r.time_ms
-                  << std::setw(12) << r.deriv_avg << std::setw(12) << r.solve_avg << std::setw(12)
-                  << r.ls_avg << std::setw(8) << r.iters << std::setw(10) << status_str
-                  << std::scientific << std::setprecision(2) << std::setw(12) << r.cost
-                  << std::scientific << std::setprecision(1) << std::setw(10) << r.viol << "\n";
+                  << std::setw(12) << r.success_rate << std::setw(8) << r.iters << std::setw(10)
+                  << status_str << std::scientific << std::setprecision(2) << std::setw(12)
+                  << r.cost << std::scientific << std::setprecision(1) << std::setw(10) << r.viol
+                  << "\n";
     }
     std::cout << "\n==============================================================================="
                  "===========================================================\n";
 
-    return 0;
+    std::cout << "benchmark_gate=" << (all_passed ? "PASS" : "FAIL") << "\n";
+    return all_passed ? 0 : 1;
 }

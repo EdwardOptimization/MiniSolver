@@ -113,8 +113,5 @@ jobs:
         if: matrix.build_type == 'Release'
         working-directory: build
         run: |
-          if [ -f "./benchmark_suite" ]; then
-            ./benchmark_suite
-          else
-            echo "benchmark_suite not found, skipping."
-          fi
+          cmake --build . --config ${{ matrix.build_type }} --target benchmark_suite -- -j"$(nproc)"
+          ./benchmark_suite --smoke
