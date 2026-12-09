@@ -178,8 +178,7 @@ public:
 
     LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
         const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const DirArray* /*affine_dir*/ = nullptr) override
+        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/) override
     {
         return { true };
     }

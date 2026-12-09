@@ -423,7 +423,7 @@ public:
 
     LinearSolveResult solve(const IterArray& traj, const ProbArray&, const LinArray&,
         DirArray& dir_out, int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
+        const SolverConfig& /*config*/) override
     {
         for (int k = 0; k <= N; ++k) {
             dir_out[k].set_zero();
@@ -443,7 +443,7 @@ public:
 
     LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
         int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
+        const SolverConfig& /*config*/) override
     {
         for (int k = 0; k <= N; ++k) {
             dir_out[k].set_zero();
@@ -1665,7 +1665,7 @@ public:
 
     LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
         int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
+        const SolverConfig& /*config*/) override
     {
         for (int k = 0; k <= N; ++k) {
             dir_out[k].set_zero();
@@ -1685,7 +1685,7 @@ public:
 
     LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
         int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
+        const SolverConfig& /*config*/) override
     {
         for (int k = 0; k <= N; ++k) {
             dir_out[k].set_zero();
@@ -1707,7 +1707,7 @@ public:
 
     LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
         int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
+        const SolverConfig& /*config*/) override
     {
         for (int k = 0; k <= N; ++k) {
             dir_out[k].set_zero();
@@ -1734,7 +1734,7 @@ public:
 
     LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray& lin,
         DirArray& dir_out, int /*N*/, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
+        const SolverConfig& /*config*/) override
     {
         called = true;
         captured_R00 = lin[0].R(0, 0);
@@ -1751,6 +1751,7 @@ template <int MAX_N>
 class FailingCorrectorRiccatiSolver : public RiccatiSolver<BugTestModel, MAX_N> {
 public:
     using Base = RiccatiSolver<BugTestModel, MAX_N>;
+    using typename Base::AffSlackDualArray;
     using typename Base::DirArray;
     using typename Base::IterArray;
     using typename Base::LinArray;
@@ -1760,10 +1761,19 @@ public:
 
     LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray&,
         int /*N*/, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
+        const SolverConfig& /*config*/) override
     {
         ++calls;
-        return calls == 1; // affine predictor succeeds; corrector fails.
+        return calls >= 2; // first predictor attempt fails (escalates reg); retry succeeds.
+    }
+
+    LinearSolveResult solve_with_factors(const IterArray&, const ProbArray&, const LinArray&,
+        DirArray&, int /*N*/, double /*mu*/, const SolverConfig& /*config*/,
+        const AffSlackDualArray* /*affine_dir*/ = nullptr,
+        const IterArray* /*soc_rhs_traj*/ = nullptr) override
+    {
+        ++calls;
+        return false; // corrector back-solve fails.
     }
 };
 
@@ -1780,7 +1790,7 @@ public:
 
     LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
         int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
+        const SolverConfig& /*config*/) override
     {
         ++calls;
         if (calls > 1) {
@@ -2050,7 +2060,7 @@ public:
 
     LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
         int /*N*/, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
+        const SolverConfig& /*config*/) override
     {
         dir_out[0].dx(0) = 123.0;
         dir_out[0].du(0) = 456.0;
@@ -2096,7 +2106,7 @@ public:
 
     LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
         int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
+        const SolverConfig& /*config*/) override
     {
         for (int k = 0; k <= N; ++k) {
             dir_out[k].set_zero();
@@ -2133,4 +2143,66 @@ TEST(BugfixTest, StepRejectsNaNDirectionBeyondFirstKnot)
 
     EXPECT_EQ(status, SolverStatus::NUMERICAL_ERROR)
         << "NaN search directions at later knots must be rejected immediately.";
+}
+
+namespace {
+template <int MAX_N>
+class CountingFactorReuseRiccatiSolver : public RiccatiSolver<BugTestModel, MAX_N> {
+public:
+    using Base = RiccatiSolver<BugTestModel, MAX_N>;
+    using typename Base::AffSlackDualArray;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
+    int factor_calls = 0;
+    int backsolve_calls = 0;
+
+    LinearSolveResult solve(const IterArray& traj, const ProbArray& prob_stages,
+        const LinArray& lin, DirArray& dir_out, int N, double mu, double reg,
+        InertiaStrategy strategy, const SolverConfig& config) override
+    {
+        ++factor_calls;
+        return Base::solve(traj, prob_stages, lin, dir_out, N, mu, reg, strategy, config);
+    }
+
+    LinearSolveResult solve_with_factors(const IterArray& traj, const ProbArray& prob_stages,
+        const LinArray& lin, DirArray& dir_out, int N, double mu, const SolverConfig& config,
+        const AffSlackDualArray* affine_dir = nullptr,
+        const IterArray* soc_rhs_traj = nullptr) override
+    {
+        ++backsolve_calls;
+        return Base::solve_with_factors(
+            traj, prob_stages, lin, dir_out, N, mu, config, affine_dir, soc_rhs_traj);
+    }
+};
+} // namespace
+
+TEST(BugfixTest, MehrotraIterationCallsOneFactorSolveAndOneBacksolvePerIteration)
+{
+    constexpr int N = 4;
+    using Solver = MiniSolver<BugTestModel, 10>;
+    using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
+    using CountingSolver = CountingFactorReuseRiccatiSolver<10>;
+
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.barrier_strategy = BarrierStrategy::MEHROTRA;
+    config.enable_corrector = true;
+    config.max_iters = 15;
+
+    Solver solver(N, Backend::CPU_SERIAL, config);
+    solver.set_dt(0.1);
+    solver.set_initial_state("x", 1.5);
+
+    auto counting_solver = std::make_unique<CountingSolver>();
+    CountingSolver* counting_ptr = counting_solver.get();
+    Access::set_linear_solver(solver, std::move(counting_solver));
+
+    const SolverStatus status = solver.solve();
+    EXPECT_TRUE(status == SolverStatus::OPTIMAL || status == SolverStatus::FEASIBLE);
+    EXPECT_GT(solver.get_info().iterations, 0);
+    EXPECT_EQ(counting_ptr->factor_calls, solver.get_info().iterations);
+    EXPECT_EQ(counting_ptr->backsolve_calls, solver.get_info().iterations);
 }

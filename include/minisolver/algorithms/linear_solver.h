@@ -12,13 +12,23 @@ public:
     using ProbArray = std::array<StageProblemData<double, NC, NP>, MAX_N + 1>;
     using LinArray = std::array<StageLinearization<double, NX, NU, NC>, MAX_N + 1>;
     using DirArray = std::array<StageDirection<double, NX, NU, NC>, MAX_N + 1>;
+    using AffSlackDualArray = std::array<AffineSlackDual<double, NC>, MAX_N + 1>;
 
     virtual ~LinearSolver() = default;
 
     virtual LinearSolveResult solve(const IterArray& traj, const ProbArray& prob_stages,
         const LinArray& lin, DirArray& dir_out, int N, double mu, double reg,
-        InertiaStrategy strategy, const SolverConfig& config, const DirArray* affine_dir = nullptr)
+        InertiaStrategy strategy, const SolverConfig& config)
         = 0;
+
+    virtual LinearSolveResult solve_with_factors(const IterArray& /*traj*/,
+        const ProbArray& /*prob_stages*/, const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/,
+        double /*mu*/, const SolverConfig& /*config*/,
+        const AffSlackDualArray* /*affine_slack_dual*/ = nullptr,
+        const IterArray* /*soc_rhs_traj*/ = nullptr)
+    {
+        return { false };
+    }
 
     virtual LinearSolveResult solve_soc(const IterArray& /*barrier_traj*/,
         const ProbArray& /*prob_stages*/, const LinArray& /*lin*/,

@@ -14,6 +14,7 @@ public:
     static constexpr int NP = Model::NP;
 
     using Base = LinearSolver<NX, NU, NC, NP, MAX_N>;
+    using typename Base::AffSlackDualArray;
     using typename Base::DirArray;
     using typename Base::IterArray;
     using typename Base::LinArray;
@@ -23,8 +24,7 @@ public:
 
     LinearSolveResult solve(const IterArray& traj, const ProbArray& prob_stages,
         const LinArray& lin, DirArray& dir_out, int N, double mu, double reg,
-        InertiaStrategy strategy, const SolverConfig& config,
-        const DirArray* affine_dir = nullptr) override
+        InertiaStrategy strategy, const SolverConfig& config) override
     {
         if (config.backend == Backend::GPU_MPX || config.backend == Backend::GPU_PCR) {
 #ifdef USE_CUDA
@@ -35,17 +35,29 @@ public:
             return { false };
         }
 
-        return cpu_serial_solve<Model, MAX_N>(
-            traj, prob_stages, lin, dir_out, N, mu, reg, strategy, config, workspace, affine_dir);
+        return cpu_serial_factor_and_solve<Model, MAX_N>(
+            traj, prob_stages, lin, dir_out, N, mu, reg, strategy, config, workspace);
+    }
+
+    LinearSolveResult solve_with_factors(const IterArray& traj, const ProbArray& prob_stages,
+        const LinArray& lin, DirArray& dir_out, int N, double mu, const SolverConfig& config,
+        const AffSlackDualArray* affine_slack_dual = nullptr,
+        const IterArray* soc_rhs_traj = nullptr) override
+    {
+        if (config.backend == Backend::GPU_MPX || config.backend == Backend::GPU_PCR) {
+            return { false };
+        }
+
+        return cpu_serial_solve_with_factors<Model, MAX_N>(traj, prob_stages, lin, dir_out, N, mu,
+            config, workspace, affine_slack_dual, soc_rhs_traj);
     }
 
     LinearSolveResult solve_soc(const IterArray& barrier_traj, const ProbArray& prob_stages,
         const LinArray& lin, const IterArray& soc_rhs_traj, DirArray& dir_out, int N, double mu,
         double reg, InertiaStrategy strategy, const SolverConfig& config) override
     {
-        return cpu_serial_solve<Model, MAX_N, IterArray, ProbArray, LinArray, DirArray, DirArray>(
-            barrier_traj, prob_stages, lin, dir_out, N, mu, reg, strategy, config, workspace,
-            nullptr, &soc_rhs_traj);
+        return cpu_serial_factor_and_solve<Model, MAX_N>(barrier_traj, prob_stages, lin, dir_out, N,
+            mu, reg, strategy, config, workspace, nullptr, &soc_rhs_traj);
     }
 
     bool refine_direction(const IterArray& traj, const LinArray& lin, DirArray& dir, int N,

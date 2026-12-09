@@ -431,7 +431,7 @@ public:
     double observed_trial_obstacle_residual = 0.0;
 
     LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray&, int,
-        double, double, InertiaStrategy, const SolverConfig&, const DirArray*) override
+        double, double, InertiaStrategy, const SolverConfig&) override
     {
         return true;
     }

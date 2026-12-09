@@ -181,8 +181,8 @@ public:
             for (auto& d : dir_main_) {
                 d.set_zero();
             }
-            for (auto& d : dir_aff_) {
-                d.set_zero();
+            for (auto& a : aff_slack_dual_) {
+                a.set_zero();
             }
             for (auto& d : dir_soc_) {
                 d.set_zero();
@@ -237,7 +237,7 @@ public:
             for (int k = old_n + 1; k <= new_n; ++k) {
                 linearization_[static_cast<std::size_t>(k)].set_zero();
                 dir_main_[static_cast<std::size_t>(k)].set_zero();
-                dir_aff_[static_cast<std::size_t>(k)].set_zero();
+                aff_slack_dual_[static_cast<std::size_t>(k)].set_zero();
                 dir_soc_[static_cast<std::size_t>(k)].set_zero();
             }
         }
@@ -1089,13 +1089,13 @@ private:
         }
     }
 
-    bool solve_linear_system_with_retries_(const TrajArray& traj, DirArray& dir_out,
-        double target_mu, const DirArray* affine_dir, bool clamp_reg_to_min)
+    bool solve_linear_system_with_retries_(
+        const TrajArray& traj, DirArray& dir_out, double target_mu, bool clamp_reg_to_min)
     {
         for (int attempt = 0; attempt < config.linear_solve_max_attempts; ++attempt) {
             const LinearSolveResult linear_result
                 = linear_solver->solve(traj, problem_.stages, linearization_, dir_out, N, target_mu,
-                    context_.solve.reg, config.inertia_strategy, config, affine_dir);
+                    context_.solve.reg, config.inertia_strategy, config);
             record_linear_solver_diagnostics_(linear_result);
             if (linear_result.ok) {
                 return true;
@@ -1360,17 +1360,25 @@ private:
 
     bool compute_mehrotra_direction_(const TrajArray& traj)
     {
-        bool aff_success = solve_linear_system_with_retries_(traj, dir_aff_, 0.0, nullptr, true);
+        bool aff_success = solve_linear_system_with_retries_(traj, dir_main_, 0.0, true);
         if (!aff_success) {
             return false;
         }
 
-        FractionToBoundaryResult alpha_aff = compute_fraction_to_boundary_(traj, dir_aff_);
+        for (int k = 0; k <= N; ++k) {
+            const auto& d = dir_main_[static_cast<std::size_t>(k)];
+            auto& aff = aff_slack_dual_[static_cast<std::size_t>(k)];
+            aff.ds = d.ds;
+            aff.dlam = d.dlam;
+            aff.dsoft_s = d.dsoft_s;
+        }
+
+        FractionToBoundaryResult alpha_aff = compute_fraction_to_boundary_(traj, aff_slack_dual_);
 
         double mu_curr = context_.solve.mu;
-        const double current_gap = compute_affine_barrier_mu_(traj, dir_aff_, 0.0, 0.0);
+        const double current_gap = compute_affine_barrier_mu_(traj, aff_slack_dual_, 0.0, 0.0);
         double mu_aff
-            = compute_affine_barrier_mu_(traj, dir_aff_, alpha_aff.primal, alpha_aff.dual);
+            = compute_affine_barrier_mu_(traj, aff_slack_dual_, alpha_aff.primal, alpha_aff.dual);
         context_.metrics.last_mu_aff = mu_aff;
         context_.metrics.last_alpha_aff = alpha_aff.combined();
 
@@ -1382,19 +1390,15 @@ private:
         double mu_target = detail::BarrierUpdateKernel::mehrotra_target_mu(config, mu_curr, mu_aff,
             alpha_aff.combined(), internal_barrier_mu_(config.mu_final), current_gap);
 
-        bool solve_success = false;
-        if (config.enable_corrector) {
-            solve_success
-                = solve_linear_system_with_retries_(traj, dir_main_, mu_target, &dir_aff_, false);
-        } else {
-            solve_success
-                = solve_linear_system_with_retries_(traj, dir_main_, mu_target, nullptr, false);
-        }
+        const LinearSolveResult corr_result
+            = linear_solver->solve_with_factors(traj, problem_.stages, linearization_, dir_main_, N,
+                mu_target, config, config.enable_corrector ? &aff_slack_dual_ : nullptr);
+        record_linear_solver_diagnostics_(corr_result);
 
-        if (solve_success) {
+        if (corr_result.ok) {
             context_.solve.mu = mu_target;
         }
-        return solve_success;
+        return corr_result.ok;
     }
 
     bool compute_direction_linear_solve_(const TrajArray& traj)
@@ -1402,7 +1406,7 @@ private:
         if (config.barrier_strategy == BarrierStrategy::MEHROTRA) {
             return compute_mehrotra_direction_(traj);
         }
-        return solve_linear_system_with_retries_(traj, dir_main_, context_.solve.mu, nullptr, true);
+        return solve_linear_system_with_retries_(traj, dir_main_, context_.solve.mu, true);
     }
 
     bool is_unsupported_backend_requested_() const
@@ -2644,11 +2648,12 @@ private:
     SolverContext context_;
 
     // Four orthogonal zero-malloc buffers
+    using AffSlackDualArray = std::array<AffineSlackDual<double, NC>, MAX_N + 1>;
     TrajectoryType trajectory;
     ProblemDataType problem_;
     LinArray linearization_ {};
     DirArray dir_main_ {};
-    DirArray dir_aff_ {};
+    AffSlackDualArray aff_slack_dual_ {};
     DirArray dir_soc_ {};
 
     int N;

@@ -31,8 +31,7 @@ class MockLinearSolver : public LinearSolver<4, 2, 5, 13, 10> {
 public:
     LinearSolveResult solve(const IterArray& traj, const ProbArray& /*prob_stages*/,
         const LinArray& /*lin*/, DirArray& dir_out, int N, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const DirArray* /*affine_dir*/ = nullptr) override
+        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/) override
     {
         for (int k = 0; k <= N; ++k) {
             dir_out[k].dx = -0.1 * traj[k].x;
@@ -131,8 +130,7 @@ class BasicFilterLinearSolver : public LinearSolver<1, 1, 0, 0, 2> {
 public:
     LinearSolveResult solve(const IterArray& traj, const ProbArray& /*prob_stages*/,
         const LinArray& /*lin*/, DirArray& dir_out, int N, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const DirArray* /*affine_dir*/ = nullptr) override
+        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/) override
     {
         for (int k = 0; k <= N; ++k) {
             dir_out[k].dx = -0.1 * traj[k].x;
@@ -995,8 +993,7 @@ class RolloutStubLinearSolver : public LinearSolver<1, 1, 0, 0, 2> {
 public:
     LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
         const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const DirArray* /*affine_dir*/ = nullptr) override
+        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/) override
     {
         return { true };
     }
@@ -1006,8 +1003,7 @@ class OverflowDphiRiccatiSolver : public RiccatiSolver<MeritOverflowDphiModel, 2
 public:
     LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
         const LinArray& /*lin*/, DirArray& dir_out, int N, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const DirArray* /*affine_dir*/ = nullptr) override
+        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/) override
     {
         for (int k = 0; k <= N; ++k) {
             dir_out[k].set_zero();
@@ -1021,8 +1017,7 @@ class L2ResidualStubLinearSolver : public LinearSolver<1, 1, 1, 0, 1> {
 public:
     LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
         const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const DirArray* /*affine_dir*/ = nullptr) override
+        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/) override
     {
         return { true };
     }
@@ -1038,8 +1033,7 @@ public:
 
     LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
         const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const DirArray* /*affine_dir*/ = nullptr) override
+        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/) override
     {
         return { true };
     }
@@ -1923,8 +1917,7 @@ public:
 
     LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
         const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const DirArray* /*affine_dir*/ = nullptr) override
+        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/) override
     {
         return { true };
     }
