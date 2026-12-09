@@ -51,6 +51,7 @@ Out of scope:
 | `constraint_row_scale` | Active per-row scale. | Constraint packets and unscaled residuals. |
 | Scaled packets | Internal solver units. | Riccati/globalization/internal diagnostics |
 | `g_unscaled` | Raw true constraint residual. | Diagnostics/postsolve/termination |
+| `get_constraint_val()` | Raw model-unit constraint residual. | User |
 
 ## Owned State
 
@@ -64,7 +65,7 @@ Out of scope:
 
 | ID | Requirement | Evidence status |
 | --- | --- | --- |
-| `SCALE-001` | Scaling is a primal-equivalent internal transformation: user states, controls, parameters, and the converged primal solution remain in model units and are invariant within solver tolerances. | `covered` |
+| `SCALE-001` | Scaling is a primal-equivalent internal transformation: user states, controls, parameters, and the converged primal solution remain in model units and are invariant within solver tolerances. `get_constraint_val()` reports the same model-unit residual with and without active row scaling. | `covered` |
 | `SCALE-002` | Constraint row scaling uses bounded inverse row norm when active. | `covered` |
 | `SCALE-003` | Objective scaling uses one bounded inverse Hessian Gershgorin factor for the complete stage-plus-terminal objective; per-knot objective reweighting is forbidden. | `covered` |
 | `SCALE-004` | `OBJECTIVE_CONSTRAINT_SCALING` activates the configured objective and constraint scaling kernels without claiming variable or Ruiz equilibration. | `covered` |
@@ -93,7 +94,7 @@ Out of scope:
 
 | Contract ID | Evidence | Status |
 | --- | --- | --- |
-| `SCALE-001` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesTrajectoryOptimum`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingPreservesHardConstraintPrimalSolution`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingPreservesPureAndMixedSoftConstraintOptima`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.CombinedScalingPreservesMixedSoftConstraintOptimum`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.CombinedScalingPreservesGeneratedNmpcTrajectory` | `covered` |
+| `SCALE-001` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesTrajectoryOptimum`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingPreservesHardConstraintPrimalSolution`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.RowScalingPreservesPureAndMixedSoftConstraintOptima`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.CombinedScalingPreservesMixedSoftConstraintOptimum`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.CombinedScalingPreservesGeneratedNmpcTrajectory`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ConstraintValueAccessorStaysInModelUnitsUnderRowScaling` | `covered` |
 | `SCALE-002` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.AutomaticRowScalingNormalizesInternalPrimalMetric` | `covered` |
 | `SCALE-003` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.HessianGershgorinScalesObjectivePacketOnly`, `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesTrajectoryOptimum` | `covered` |
 | `SCALE-004` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ProblemScalingActivatesBoundedConstraintAndObjectiveScaling` | `covered` |
@@ -111,3 +112,9 @@ Out of scope:
   before enabling scaling by default.
 - Raw-unit stationarity/complementarity reporting fields remain separate
   follow-up work.
+- `get_slack()` and `get_dual()` (and their `set_slack_guess()` /
+  `set_dual_guess()` counterparts) still use internal scaled units: no raw copy of
+  `s`/`lam` is stored, so converting them is a convention decision on the whole
+  primal-dual surface rather than a read-path fix. Until then
+  `get_constraint_val() + get_slack()` is not a model-unit residual when row
+  scaling is active; use `SolverInfo::unscaled_primal_inf`.

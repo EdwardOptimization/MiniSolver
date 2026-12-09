@@ -1561,3 +1561,140 @@ TEST(ScalingRegressionTest, BadlyScaledBaselineExposesAvailableSolveMetrics)
     EXPECT_TRUE(std::isfinite(report.info.dual_inf));
     EXPECT_TRUE(std::isfinite(report.info.complementarity_inf));
 }
+
+TEST(ScalingRegressionTest, ConstraintValueAccessorStaysInModelUnitsUnderRowScaling)
+{
+    // SCALE-001 on the public read path: constraint row scaling is an internal,
+    // primal-equivalent transformation, so `get_constraint_val()` must report the
+    // same model-unit residual whether or not row scaling is active. It used to
+    // return `g_true`, which `apply_constraint_row_scaling()` multiplies by the
+    // active row scale; the raw residual is already kept in `g_unscaled`.
+    constexpr int N = GENERATED_SCALING_HORIZON;
+    using Solver = MiniSolver<CarModel, N>;
+    using Access = minisolver::test::SolverInternalAccess<CarModel, N>;
+    constexpr int OBSTACLE_ROW = CarModel::NC - 1;
+
+    struct Readout {
+        SolverStatus status = SolverStatus::UNSOLVED;
+        bool scaling_active = false;
+        double min_row_scale = 1.0;
+        std::array<std::array<double, CarModel::NC>, N + 1> g {};
+        std::array<std::array<double, CarModel::NX>, N + 1> x {};
+        std::array<std::array<double, CarModel::NU>, N> u {};
+    };
+
+    auto run = [](bool enable_row_scaling, Readout& out) {
+        SolverConfig config = minisolver::test::make_reference_solver_config();
+        config.max_iters = 200;
+        config.tol_con = 1e-7;
+        config.tol_dual = 1e-7;
+        config.tol_mu = 1e-7;
+        config.mu_final = 1e-8;
+        if (enable_row_scaling) {
+            config.constraint_scaling = ConstraintScalingMethod::ROW_INF_NORM;
+        }
+
+        Solver solver(N, Backend::CPU_SERIAL, config);
+        ASSERT_EQ(solver.set_dt(0.1), ApiStatus::OK);
+        for (int k = 0; k <= N; ++k) {
+            const double time = 0.1 * static_cast<double>(k);
+            ASSERT_EQ(solver.set_parameter(k, "v_ref", 2.0), ApiStatus::OK);
+            ASSERT_EQ(solver.set_parameter(k, "x_ref", 2.0 * time), ApiStatus::OK);
+            ASSERT_EQ(solver.set_parameter(k, "y_ref", 0.0), ApiStatus::OK);
+            ASSERT_EQ(solver.set_parameter(k, "obs_x", 100.0), ApiStatus::OK);
+            ASSERT_EQ(solver.set_parameter(k, "obs_y", 0.0), ApiStatus::OK);
+            ASSERT_EQ(solver.set_parameter(k, "obs_rad", 1.0), ApiStatus::OK);
+            ASSERT_EQ(solver.set_parameter(k, "L", 2.5), ApiStatus::OK);
+            ASSERT_EQ(solver.set_parameter(k, "car_rad", 1.0), ApiStatus::OK);
+            ASSERT_EQ(solver.set_parameter(k, "w_pos", 25.0), ApiStatus::OK);
+            ASSERT_EQ(solver.set_parameter(k, "w_vel", 4.0), ApiStatus::OK);
+            ASSERT_EQ(solver.set_parameter(k, "w_theta", 1.0), ApiStatus::OK);
+            ASSERT_EQ(solver.set_parameter(k, "w_acc", 0.1), ApiStatus::OK);
+            ASSERT_EQ(solver.set_parameter(k, "w_steer", 0.5), ApiStatus::OK);
+        }
+        ASSERT_EQ(solver.set_initial_state("x", 0.0), ApiStatus::OK);
+        ASSERT_EQ(solver.set_initial_state("y", 0.0), ApiStatus::OK);
+        ASSERT_EQ(solver.set_initial_state("theta", 0.0), ApiStatus::OK);
+        ASSERT_EQ(solver.set_initial_state("v", 0.0), ApiStatus::OK);
+        solver.rollout_dynamics();
+
+        out.status = solver.solve();
+        ASSERT_TRUE(out.status == SolverStatus::OPTIMAL || out.status == SolverStatus::FEASIBLE)
+            << status_to_string(out.status);
+        out.scaling_active = solver.get_info().constraint_scaling_active;
+
+        const auto& traj = Access::get_trajectory(solver);
+        for (int k = 0; k <= N; ++k) {
+            for (int i = 0; i < CarModel::NC; ++i) {
+                out.g[k][i] = solver.get_constraint_val(k, i);
+                const double row_scale = traj[k].constraint_row_scale(i);
+                if (row_scale < out.min_row_scale) {
+                    out.min_row_scale = row_scale;
+                }
+            }
+            for (int i = 0; i < CarModel::NX; ++i) {
+                ASSERT_EQ(solver.get_state(k, i, out.x[k][i]), ApiStatus::OK);
+            }
+            if (k < N) {
+                for (int i = 0; i < CarModel::NU; ++i) {
+                    ASSERT_EQ(solver.get_control(k, i, out.u[k][i]), ApiStatus::OK);
+                }
+            }
+        }
+    };
+
+    Readout unscaled;
+    Readout scaled;
+    ASSERT_NO_FATAL_FAILURE(run(false, unscaled));
+    ASSERT_NO_FATAL_FAILURE(run(true, scaled));
+
+    // Guard 1: the scaled run must really apply a non-unit row scale, otherwise
+    // the comparison below would be vacuously green.
+    ASSERT_FALSE(unscaled.scaling_active);
+    ASSERT_TRUE(scaled.scaling_active);
+    ASSERT_DOUBLE_EQ(unscaled.min_row_scale, 1.0);
+    ASSERT_LT(scaled.min_row_scale, 0.1) << "scenario must exercise a non-trivial row scale";
+
+    // Guard 2: both runs reach the same primal point, so any difference below is
+    // a unit difference and not a different solution.
+    for (int k = 0; k <= N; ++k) {
+        SCOPED_TRACE(k);
+        for (int i = 0; i < CarModel::NX; ++i) {
+            ASSERT_NEAR(scaled.x[k][i], unscaled.x[k][i], 1e-6);
+        }
+        if (k < N) {
+            for (int i = 0; i < CarModel::NU; ++i) {
+                ASSERT_NEAR(scaled.u[k][i], unscaled.u[k][i], 1e-6);
+            }
+        }
+    }
+
+    // Contract: the public constraint accessor is unit-invariant under scaling.
+    int worst_stage = -1;
+    int worst_row = -1;
+    double worst_diff = 0.0;
+    for (int k = 0; k <= N; ++k) {
+        for (int i = 0; i < CarModel::NC; ++i) {
+            const double diff = std::abs(scaled.g[k][i] - unscaled.g[k][i]);
+            if (diff > worst_diff) {
+                worst_diff = diff;
+                worst_stage = k;
+                worst_row = i;
+            }
+        }
+    }
+    EXPECT_LT(worst_diff, 1e-6)
+        << "get_constraint_val() must report model units regardless of constraint_scaling; "
+        << "worst mismatch at stage " << worst_stage << " row " << worst_row
+        << ": scaled=" << (worst_stage < 0 ? 0.0 : scaled.g[worst_stage][worst_row])
+        << " vs unscaled=" << (worst_stage < 0 ? 0.0 : unscaled.g[worst_stage][worst_row]);
+
+    // Anchor the expected unit: the obstacle row is a closed-form model-unit
+    // function of the public state/parameter values, so the scaled run must match
+    // it too (the fix must unscale the accessor, not scale the whole API).
+    const double dx = unscaled.x[0][0] - 100.0;
+    const double dy = unscaled.x[0][1] - 0.0;
+    const double expected_obstacle_g = -std::sqrt(dx * dx + dy * dy + 1e-6) + 2.0;
+    EXPECT_NEAR(unscaled.g[0][OBSTACLE_ROW], expected_obstacle_g, 1e-6);
+    EXPECT_NEAR(scaled.g[0][OBSTACLE_ROW], expected_obstacle_g, 1e-6);
+}

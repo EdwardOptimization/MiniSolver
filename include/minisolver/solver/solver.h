@@ -624,6 +624,10 @@ public:
     }
 
     // 5. Slack / Dual Access
+    // These read and write internal scaled units: with constraint row scaling
+    // active, s = row_scale * s_model and lam = (objective_scale / row_scale) *
+    // lam_model. No raw copy is stored, so unscaling them is a separate decision
+    // on the whole primal-dual surface (see docs/contracts/scaling-contract.md).
     ApiStatus set_slack_guess(int stage, int idx, double value)
     {
         if (stage > N || stage < 0) {
@@ -734,13 +738,16 @@ public:
     // outside of a solve. Purely diagnostic.
     const std::vector<double>& get_alpha_log() const { return alpha_log_; }
 
-    // Helper to get constraint value
+    // Helper to get constraint value.
+    // Returns the raw model-unit residual (SCALE-001); internal constraint row
+    // scaling must not be observable here. Note that get_slack()/get_dual() still
+    // report internal scaled units.
     double get_constraint_val(int stage, int idx) const
     {
         if (stage > N || stage < 0 || idx >= NC || idx < 0) {
             return 0.0;
         }
-        return detail::true_constraint_value<Model>(trajectory[stage], idx);
+        return detail::unscaled_true_constraint_value<Model>(trajectory[stage], idx, config);
     }
 
     ApiStatus set_dt(const std::vector<double>& dts)
