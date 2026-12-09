@@ -10,12 +10,200 @@
 #include <string>
 #include <vector>
 
-// Assumes CarModel is generated in include/model/
+// Assumes CarModel is generated in examples/01_car_tutorial/generated/
 #include "../../examples/01_car_tutorial/generated/car_model.h"
 #include "benchmark_build_info.h"
+#include "fusedmidpointimplicitregressionmodel.h"
 #include "minisolver/solver/solver.h"
 
 using namespace minisolver;
+
+enum class ScenarioKind {
+    SINGLE_FRAME_CAR,
+    CLOSED_LOOP_OBSTACLE,
+    SCALED_SOFT_CORRIDOR,
+    IMPLICIT_GL2_CHAIN,
+};
+
+// Badly-scaled 2D point-mass corridor model exercising pure-L1 and mixed-L1+L2
+// soft constraints together with OBJECTIVE_CONSTRAINT_SCALING.
+struct ScaledSoftCorridorModel {
+    static constexpr int NX = 4;
+    static constexpr int NU = 2;
+    static constexpr int NC = 4;
+    static constexpr int NP = 0;
+
+    static constexpr std::array<const char*, NX> state_names = { "px", "py", "vx", "vy" };
+    static constexpr std::array<const char*, NU> control_names = { "ax", "ay" };
+    static constexpr std::array<const char*, NP> param_names = {};
+
+    static constexpr std::array<bool, NC> constraint_has_l1 = { false, false, true, true };
+    static constexpr std::array<bool, NC> constraint_has_l2 = { false, false, false, true };
+    static constexpr bool any_l1_constraints = true;
+    static constexpr bool any_l2_constraints = true;
+
+    template <typename T>
+    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.l1_weight.setZero();
+        kp.l2_weight.setZero();
+        kp.l1_weight(2) = T(60.0);
+        kp.l1_weight(3) = T(0.08);
+        kp.l2_weight(3) = T(0.5);
+    }
+
+    template <typename T>
+    static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
+        const MSVec<T, NP>& /*p*/, double dt, IntegratorType /*type*/)
+    {
+        MSVec<T, NX> next;
+        next(0) = x(0) + dt * x(2) + T(0.5 * dt * dt) * u(0);
+        next(1) = x(1) + dt * x(3) + T(0.5 * dt * dt) * u(1);
+        next(2) = x(2) + dt * u(0);
+        next(3) = x(3) + dt * u(1);
+        return next;
+    }
+
+    template <typename T>
+    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    {
+        kp.f_resid = integrate(kp.x, kp.u, kp.p, dt, type);
+        kp.A.setZero();
+        kp.A(0, 0) = T(1.0);
+        kp.A(0, 2) = T(dt);
+        kp.A(1, 1) = T(1.0);
+        kp.A(1, 3) = T(dt);
+        kp.A(2, 2) = T(1.0);
+        kp.A(3, 3) = T(1.0);
+
+        kp.B.setZero();
+        kp.B(0, 0) = T(0.5 * dt * dt);
+        kp.B(1, 1) = T(0.5 * dt * dt);
+        kp.B(2, 0) = T(dt);
+        kp.B(3, 1) = T(dt);
+    }
+
+    template <typename T> static void compute_qp_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.g_val(0) = kp.u(0) - T(4.0);
+        kp.g_val(1) = -kp.u(0) - T(4.0);
+        kp.g_val(2) = kp.x(1) - T(0.35);
+        kp.g_val(3) = T(1000.0) * (kp.x(2) - T(2.5));
+
+        kp.C.setZero();
+        kp.D.setZero();
+        kp.D(0, 0) = T(1.0);
+        kp.D(1, 0) = T(-1.0);
+        kp.C(2, 1) = T(1.0);
+        kp.C(3, 2) = T(1000.0);
+    }
+
+    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        compute_qp_constraints(kp);
+    }
+
+    template <typename T> static void compute_true_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.g_true(0) = kp.u(0) - T(4.0);
+        kp.g_true(1) = -kp.u(0) - T(4.0);
+        kp.g_true(2) = kp.x(1) - T(0.35);
+        kp.g_true(3) = T(1000.0) * (kp.x(2) - T(2.5));
+    }
+
+    template <typename T>
+    static void compute_terminal_qp_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.g_val(0) = T(-4.0);
+        kp.g_val(1) = T(-4.0);
+        kp.g_val(2) = kp.x(1) - T(0.35);
+        kp.g_val(3) = T(1000.0) * (kp.x(2) - T(2.5));
+
+        kp.C.setZero();
+        kp.D.setZero();
+        kp.C(2, 1) = T(1.0);
+        kp.C(3, 2) = T(1000.0);
+    }
+
+    template <typename T>
+    static void compute_terminal_true_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        kp.g_true(0) = T(-4.0);
+        kp.g_true(1) = T(-4.0);
+        kp.g_true(2) = kp.x(1) - T(0.35);
+        kp.g_true(3) = T(1000.0) * (kp.x(2) - T(2.5));
+    }
+
+    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        const T dx = kp.x(0) - T(8.0);
+        const T dy = kp.x(1) - T(0.9);
+        const T dvx = kp.x(2) - T(3.8);
+        const T dvy = kp.x(3);
+        kp.cost = T(500.0) * (dx * dx + dy * dy) + T(100.0) * (dvx * dvx + dvy * dvy)
+            + T(5.0) * (kp.u(0) * kp.u(0) + kp.u(1) * kp.u(1));
+
+        kp.q.setZero();
+        kp.q(0) = T(1000.0) * dx;
+        kp.q(1) = T(1000.0) * dy;
+        kp.q(2) = T(200.0) * dvx;
+        kp.q(3) = T(200.0) * dvy;
+
+        kp.r.setZero();
+        kp.r(0) = T(10.0) * kp.u(0);
+        kp.r(1) = T(10.0) * kp.u(1);
+
+        kp.Q.setZero();
+        kp.Q(0, 0) = T(1000.0);
+        kp.Q(1, 1) = T(1000.0);
+        kp.Q(2, 2) = T(200.0);
+        kp.Q(3, 3) = T(200.0);
+
+        kp.R.setZero();
+        kp.R(0, 0) = T(10.0);
+        kp.R(1, 1) = T(10.0);
+        kp.H.setZero();
+    }
+
+    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        compute_cost_gn(kp);
+    }
+
+    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        compute_cost_gn(kp);
+    }
+
+    template <typename T> static void compute_terminal_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        const T dx = kp.x(0) - T(8.0);
+        const T dy = kp.x(1) - T(0.9);
+        const T dvx = kp.x(2) - T(3.8);
+        const T dvy = kp.x(3);
+        kp.cost = T(500.0) * (dx * dx + dy * dy) + T(100.0) * (dvx * dvx + dvy * dvy);
+
+        kp.q.setZero();
+        kp.q(0) = T(1000.0) * dx;
+        kp.q(1) = T(1000.0) * dy;
+        kp.q(2) = T(200.0) * dvx;
+        kp.q(3) = T(200.0) * dvy;
+        kp.r.setZero();
+
+        kp.Q.setZero();
+        kp.Q(0, 0) = T(1000.0);
+        kp.Q(1, 1) = T(1000.0);
+        kp.Q(2, 2) = T(200.0);
+        kp.Q(3, 3) = T(200.0);
+        kp.R.setZero();
+        kp.H.setZero();
+    }
+
+    template <typename T> static void compute_terminal_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    {
+        compute_terminal_cost_gn(kp);
+    }
+};
 
 // --- Benchmark Configuration Structures ---
 
@@ -23,6 +211,7 @@ struct BenchmarkCase {
     std::string name;
     std::string description;
     SolverConfig config;
+    ScenarioKind scenario = ScenarioKind::SINGLE_FRAME_CAR;
 };
 
 struct Result {
@@ -244,9 +433,313 @@ void setup_scenario(MiniSolver<CarModel, 60>& solver)
     }
 }
 
+template <typename SolverType>
+void record_measured_sample(const SolverType& solver, int horizon, const BenchmarkCase& test_case,
+    SolverStatus status, double elapsed_ms, std::vector<double>& times,
+    std::vector<double>& iteration_samples, int& successful_runs, Result& res)
+{
+    times.push_back(elapsed_ms);
+
+    const SolverInfo& info = solver.get_info();
+    const bool is_rti
+        = test_case.config.termination_profile == TerminationProfile::RTI_FIXED_ITERATION;
+    const bool run_success
+        = is_rti ? acceptable_rti_result(status, info) : successful_status(status);
+    successful_runs += run_success ? 1 : 0;
+    res.last_status = status;
+    res.last_reason = info.termination_reason;
+    if (valid_solver_status(status)) {
+        res.status_counts[static_cast<size_t>(status)]++;
+    } else {
+        res.metrics_finite = false;
+    }
+    iteration_samples.push_back(static_cast<double>(info.iterations));
+    res.iterations_max = std::max(res.iterations_max, info.iterations);
+
+    double total_cost = 0.0;
+    for (int k = 0; k <= horizon; ++k) {
+        total_cost += solver.get_stage_cost(k);
+    }
+    res.cost = total_cost;
+    res.max_unscaled_primal_inf = std::max(res.max_unscaled_primal_inf, info.unscaled_primal_inf);
+    res.max_dual_inf = std::max(res.max_dual_inf, info.dual_inf);
+    res.max_complementarity_inf = std::max(res.max_complementarity_inf, info.complementarity_inf);
+    res.metrics_finite = res.metrics_finite && std::isfinite(elapsed_ms)
+        && std::isfinite(total_cost) && std::isfinite(info.primal_inf)
+        && std::isfinite(info.unscaled_primal_inf) && std::isfinite(info.dual_inf)
+        && std::isfinite(info.complementarity_inf);
+}
+
+void finalize_result(const RunOptions& options, const std::vector<double>& times,
+    const std::vector<double>& iteration_samples, int successful_runs, Result& res)
+{
+    double sum = std::accumulate(times.begin(), times.end(), 0.0);
+    res.time_mean_ms = sum / static_cast<double>(options.runs);
+    res.time_p50_ms = quantile(times, 0.50);
+    res.time_p95_ms = quantile(times, 0.95);
+    res.time_p99_ms = quantile(times, 0.99);
+    res.time_max_ms = *std::max_element(times.begin(), times.end());
+    res.iterations_p50 = quantile(iteration_samples, 0.50);
+    res.iterations_p99 = quantile(iteration_samples, 0.99);
+    res.success_rate = static_cast<double>(successful_runs) / static_cast<double>(options.runs);
+    res.success = successful_runs == options.runs && res.metrics_finite;
+}
+
+void setup_closed_loop_obstacle_stage_params(
+    MiniSolver<CarModel, 60>& solver, int horizon, double time_offset, double obs_y, double y_ref)
+{
+    const double dt = solver.get_config().default_dt;
+    const double target_v = 5.0;
+    for (int k = 0; k <= horizon; ++k) {
+        const double t = time_offset + k * dt;
+        solver.set_parameter(k, "v_ref", target_v);
+        solver.set_parameter(k, "x_ref", t * target_v);
+        solver.set_parameter(k, "y_ref", y_ref);
+        solver.set_parameter(k, "obs_x", 12.0);
+        solver.set_parameter(k, "obs_y", obs_y);
+        solver.set_parameter(k, "obs_rad", 1.3);
+        solver.set_parameter(k, "L", 2.5);
+        solver.set_parameter(k, "car_rad", 1.0);
+        solver.set_parameter(k, "w_pos", 1.5);
+        solver.set_parameter(k, "w_vel", 1.0);
+        solver.set_parameter(k, "w_theta", 0.1);
+        solver.set_parameter(k, "w_acc", 0.1);
+        solver.set_parameter(k, "w_steer", 1.0);
+    }
+}
+
+Result run_closed_loop_obstacle_case(const BenchmarkCase& test_case, const RunOptions& options)
+{
+    constexpr int N = 35;
+    constexpr int kEpisodeSteps = 15;
+    constexpr double kDt = 0.1;
+
+    SolverConfig cold_cfg = test_case.config;
+    cold_cfg.initialization = InitializationMode::COLD_START;
+    cold_cfg.line_search_type = LineSearchType::NONE;
+    cold_cfg.enable_soc = false;
+    cold_cfg.enable_feasibility_restoration = false;
+    cold_cfg.enable_slack_reset = false;
+    cold_cfg.default_dt = kDt;
+
+    SolverConfig primal_warm_cfg = test_case.config;
+    primal_warm_cfg.initialization = InitializationMode::REUSE_PRIMAL;
+    primal_warm_cfg.warm_start_barrier = WarmStartBarrierMode::RESET_TO_MU_INIT;
+    primal_warm_cfg.warm_start_regularization = WarmStartRegularizationMode::RESET_TO_REG_INIT;
+    primal_warm_cfg.enable_line_search_rollout = true;
+    primal_warm_cfg.default_dt = kDt;
+
+    MiniSolver<CarModel, 60> solver(N, Backend::CPU_SERIAL, cold_cfg);
+
+    std::vector<double> times;
+    times.reserve(options.runs);
+    std::vector<double> iteration_samples;
+    iteration_samples.reserve(options.runs);
+    int successful_runs = 0;
+    Result res;
+    res.name = test_case.name;
+
+    MSVec<double, CarModel::NX> plant_x;
+    plant_x.setZero();
+
+    for (int i = 0; i < options.warmup + options.runs; ++i) {
+        const int frame = i % kEpisodeSteps;
+        const double obs_y = (frame >= 4) ? 0.55 : 0.35;
+        const double y_ref = 0.0;
+
+        if (frame == 0) {
+            solver.reset(ResetOption::FULL);
+            solver.set_config(cold_cfg);
+            solver.set_dt(kDt);
+            plant_x.setZero();
+            plant_x(3) = 2.0;
+            solver.set_initial_state("x", plant_x(0));
+            solver.set_initial_state("y", plant_x(1));
+            solver.set_initial_state("theta", plant_x(2));
+            solver.set_initial_state("v", plant_x(3));
+            setup_closed_loop_obstacle_stage_params(solver, N, 0.0, obs_y, y_ref);
+            for (int k = 0; k < N; ++k) {
+                double acc_guess = 0.0;
+                double steer_guess = 0.0;
+                if (k < 10) {
+                    acc_guess = 2.0;
+                    steer_guess = -0.25;
+                } else if (k < 20) {
+                    acc_guess = 1.0;
+                    steer_guess = 0.20;
+                }
+                solver.set_control_guess(k, "acc", acc_guess);
+                solver.set_control_guess(k, "steer", steer_guess);
+            }
+            solver.rollout_dynamics();
+        } else {
+            MSVec<double, CarModel::NU> u0;
+            double u_acc = 0.0;
+            double u_steer = 0.0;
+            solver.get_control(0, 0, u_acc);
+            solver.get_control(0, 1, u_steer);
+            u0(0) = u_acc;
+            u0(1) = u_steer;
+            MSVec<double, CarModel::NP> p0;
+            p0.setZero();
+            const int l_idx = solver.get_param_idx("L");
+            if (l_idx >= 0) {
+                p0(l_idx) = 2.5;
+            }
+            plant_x = CarModel::integrate(plant_x, u0, p0, kDt, IntegratorType::RUNGE_KUTTA_4);
+
+            // Shift primal trajectory forward by 1 control tick and propagate the new tail.
+            std::array<std::array<double, CarModel::NX>, N + 1> next_x {};
+            std::array<std::array<double, CarModel::NU>, N> next_u {};
+            for (int k = 0; k < N; ++k) {
+                for (int j = 0; j < CarModel::NX; ++j) {
+                    solver.get_state(k + 1, j, next_x[k][j]);
+                }
+                const int u_src = std::min(k + 1, N - 1);
+                for (int j = 0; j < CarModel::NU; ++j) {
+                    solver.get_control(u_src, j, next_u[k][j]);
+                }
+            }
+            MSVec<double, CarModel::NX> tail_x_prev;
+            for (int j = 0; j < CarModel::NX; ++j) {
+                tail_x_prev(j) = next_x[N - 1][j];
+            }
+            MSVec<double, CarModel::NU> tail_u;
+            for (int j = 0; j < CarModel::NU; ++j) {
+                tail_u(j) = next_u[N - 1][j];
+            }
+            const MSVec<double, CarModel::NX> tail_x
+                = CarModel::integrate(tail_x_prev, tail_u, p0, kDt, IntegratorType::RUNGE_KUTTA_4);
+            for (int j = 0; j < CarModel::NX; ++j) {
+                next_x[N][j] = tail_x(j);
+            }
+
+            solver.set_config(primal_warm_cfg);
+            solver.reset(ResetOption::ALG_STATE);
+            for (int k = 1; k <= N; ++k) {
+                for (int j = 0; j < CarModel::NX; ++j) {
+                    solver.set_state_guess(k, j, next_x[k][j]);
+                }
+            }
+            for (int k = 0; k < N; ++k) {
+                for (int j = 0; j < CarModel::NU; ++j) {
+                    solver.set_control_guess(k, j, next_u[k][j]);
+                }
+            }
+            solver.set_initial_state("x", plant_x(0));
+            solver.set_initial_state("y", plant_x(1));
+            solver.set_initial_state("theta", plant_x(2));
+            solver.set_initial_state("v", plant_x(3));
+            setup_closed_loop_obstacle_stage_params(solver, N, frame * kDt, obs_y, y_ref);
+        }
+
+        auto start = std::chrono::steady_clock::now();
+        const SolverStatus status = solver.solve();
+        auto end = std::chrono::steady_clock::now();
+
+        if (i >= options.warmup) {
+            const double elapsed_ms
+                = std::chrono::duration<double, std::milli>(end - start).count();
+            record_measured_sample(solver, N, test_case, status, elapsed_ms, times,
+                iteration_samples, successful_runs, res);
+        }
+    }
+
+    finalize_result(options, times, iteration_samples, successful_runs, res);
+    return res;
+}
+
+Result run_scaled_soft_corridor_case(const BenchmarkCase& test_case, const RunOptions& options)
+{
+    constexpr int N = 30;
+    MiniSolver<ScaledSoftCorridorModel, 40> solver(N, Backend::CPU_SERIAL, test_case.config);
+
+    std::vector<double> times;
+    times.reserve(options.runs);
+    std::vector<double> iteration_samples;
+    iteration_samples.reserve(options.runs);
+    int successful_runs = 0;
+    Result res;
+    res.name = test_case.name;
+
+    for (int i = 0; i < options.warmup + options.runs; ++i) {
+        solver.reset(ResetOption::FULL);
+        solver.set_dt(0.1);
+        solver.set_initial_state("px", 0.0);
+        solver.set_initial_state("py", 0.0);
+        solver.set_initial_state("vx", 1.0);
+        solver.set_initial_state("vy", 0.0);
+        solver.rollout_dynamics();
+
+        auto start = std::chrono::steady_clock::now();
+        const SolverStatus status = solver.solve();
+        auto end = std::chrono::steady_clock::now();
+
+        if (i >= options.warmup) {
+            const double elapsed_ms
+                = std::chrono::duration<double, std::milli>(end - start).count();
+            record_measured_sample(solver, N, test_case, status, elapsed_ms, times,
+                iteration_samples, successful_runs, res);
+        }
+    }
+
+    finalize_result(options, times, iteration_samples, successful_runs, res);
+    return res;
+}
+
+Result run_implicit_gl2_chain_case(const BenchmarkCase& test_case, const RunOptions& options)
+{
+    constexpr int N = 25;
+    MiniSolver<FusedMidpointImplicitRegressionModel, 40> solver(
+        N, Backend::CPU_SERIAL, test_case.config);
+
+    std::vector<double> times;
+    times.reserve(options.runs);
+    std::vector<double> iteration_samples;
+    iteration_samples.reserve(options.runs);
+    int successful_runs = 0;
+    Result res;
+    res.name = test_case.name;
+
+    for (int i = 0; i < options.warmup + options.runs; ++i) {
+        solver.reset(ResetOption::FULL);
+        solver.set_dt(0.1);
+        solver.set_initial_state("x0", 1.5);
+        solver.set_initial_state("x1", -1.0);
+        solver.set_initial_state("x2", 0.8);
+        solver.set_initial_state("x3", -0.5);
+        solver.set_initial_state("x4", 0.4);
+        solver.rollout_dynamics();
+
+        auto start = std::chrono::steady_clock::now();
+        const SolverStatus status = solver.solve();
+        auto end = std::chrono::steady_clock::now();
+
+        if (i >= options.warmup) {
+            const double elapsed_ms
+                = std::chrono::duration<double, std::milli>(end - start).count();
+            record_measured_sample(solver, N, test_case, status, elapsed_ms, times,
+                iteration_samples, successful_runs, res);
+        }
+    }
+
+    finalize_result(options, times, iteration_samples, successful_runs, res);
+    return res;
+}
+
 // --- Runner ---
 Result run_case(const BenchmarkCase& test_case, const RunOptions& options)
 {
+    if (test_case.scenario == ScenarioKind::CLOSED_LOOP_OBSTACLE) {
+        return run_closed_loop_obstacle_case(test_case, options);
+    }
+    if (test_case.scenario == ScenarioKind::SCALED_SOFT_CORRIDOR) {
+        return run_scaled_soft_corridor_case(test_case, options);
+    }
+    if (test_case.scenario == ScenarioKind::IMPLICIT_GL2_CHAIN) {
+        return run_implicit_gl2_chain_case(test_case, options);
+    }
+
     const int N = 50;
     // Instantiate Solver
     MiniSolver<CarModel, 60> solver(N, Backend::CPU_SERIAL, test_case.config);
@@ -277,51 +770,12 @@ Result run_case(const BenchmarkCase& test_case, const RunOptions& options)
         if (i >= options.warmup) {
             const double elapsed_ms
                 = std::chrono::duration<double, std::milli>(end - start).count();
-            times.push_back(elapsed_ms);
-
-            const SolverInfo& info = solver.get_info();
-            const bool is_rti
-                = test_case.config.termination_profile == TerminationProfile::RTI_FIXED_ITERATION;
-            const bool run_success
-                = is_rti ? acceptable_rti_result(status, info) : successful_status(status);
-            successful_runs += run_success ? 1 : 0;
-            res.last_status = status;
-            res.last_reason = info.termination_reason;
-            if (valid_solver_status(status)) {
-                res.status_counts[static_cast<size_t>(status)]++;
-            } else {
-                res.metrics_finite = false;
-            }
-            iteration_samples.push_back(static_cast<double>(info.iterations));
-            res.iterations_max = std::max(res.iterations_max, info.iterations);
-
-            double total_cost = 0.0;
-            for (int k = 0; k <= N; ++k) {
-                total_cost += solver.get_stage_cost(k);
-            }
-            res.cost = total_cost;
-            res.max_unscaled_primal_inf
-                = std::max(res.max_unscaled_primal_inf, info.unscaled_primal_inf);
-            res.max_dual_inf = std::max(res.max_dual_inf, info.dual_inf);
-            res.max_complementarity_inf
-                = std::max(res.max_complementarity_inf, info.complementarity_inf);
-            res.metrics_finite = res.metrics_finite && std::isfinite(elapsed_ms)
-                && std::isfinite(total_cost) && std::isfinite(info.primal_inf)
-                && std::isfinite(info.unscaled_primal_inf) && std::isfinite(info.dual_inf)
-                && std::isfinite(info.complementarity_inf);
+            record_measured_sample(solver, N, test_case, status, elapsed_ms, times,
+                iteration_samples, successful_runs, res);
         }
     }
 
-    double sum = std::accumulate(times.begin(), times.end(), 0.0);
-    res.time_mean_ms = sum / static_cast<double>(options.runs);
-    res.time_p50_ms = quantile(times, 0.50);
-    res.time_p95_ms = quantile(times, 0.95);
-    res.time_p99_ms = quantile(times, 0.99);
-    res.time_max_ms = *std::max_element(times.begin(), times.end());
-    res.iterations_p50 = quantile(iteration_samples, 0.50);
-    res.iterations_p99 = quantile(iteration_samples, 0.99);
-    res.success_rate = static_cast<double>(successful_runs) / static_cast<double>(options.runs);
-    res.success = successful_runs == options.runs && res.metrics_finite;
+    finalize_result(options, times, iteration_samples, successful_runs, res);
     return res;
 }
 
@@ -420,6 +874,35 @@ int main(int argc, char** argv)
     c8.termination_profile = TerminationProfile::RTI_FIXED_ITERATION;
     c8.print_level = PrintLevel::NONE;
     cases.push_back({ "SQP_RTI", "Euler + Single Iteration", c8 });
+
+    // 9. CLOSED_LOOP_OBS (Orthogonal Scenario: Warm-Start + Active-Set Shift)
+    SolverConfig c9 = c5;
+    c9.tol_con = 1e-4;
+    cases.push_back({ "CLOSED_LOOP_OBS", "Closed-Loop Warm-Start + SOC", c9,
+        ScenarioKind::CLOSED_LOOP_OBSTACLE });
+
+    // 10. SCALED_SOFT_L1 (Orthogonal Scenario: Badly-Scaled L1 + L1/L2 Soft)
+    SolverConfig c10;
+    c10.integrator = IntegratorType::EULER_EXPLICIT;
+    c10.barrier_strategy = BarrierStrategy::MEHROTRA;
+    c10.line_search_type = LineSearchType::FILTER;
+    c10.problem_scaling = ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
+    c10.tol_con = 1e-5;
+    c10.tol_dual = 1e-4;
+    c10.print_level = PrintLevel::NONE;
+    cases.push_back({ "SCALED_SOFT_L1", "Scaled 1e3x L1 + Mixed Soft", c10,
+        ScenarioKind::SCALED_SOFT_CORRIDOR });
+
+    // 11. IMPLICIT_GL2 (Orthogonal Scenario: Implicit GL2 + Sparse Fused NX=5)
+    SolverConfig c11;
+    c11.integrator = IntegratorType::GAUSS_LEGENDRE_2;
+    c11.barrier_strategy = BarrierStrategy::MEHROTRA;
+    c11.line_search_type = LineSearchType::FILTER;
+    c11.tol_con = 1e-6;
+    c11.tol_dual = 1e-6;
+    c11.print_level = PrintLevel::NONE;
+    cases.push_back({ "IMPLICIT_GL2", "Implicit GL2 + Sparse Fused NX=5", c11,
+        ScenarioKind::IMPLICIT_GL2_CHAIN });
 
     // --- Report Generation ---
     std::cout << "benchmark_mode=" << (options.smoke ? "smoke" : "full") << " runs=" << options.runs

@@ -339,7 +339,10 @@ if(MINISOLVER_BUILD_TOOLS)
         VERBATIM
     )
     add_dependencies(benchmark_suite minisolver_benchmark_build_info)
-    target_include_directories(benchmark_suite PRIVATE ${MINISOLVER_BENCHMARK_BUILD_INFO_DIR})
+    target_include_directories(benchmark_suite PRIVATE
+        ${MINISOLVER_BENCHMARK_BUILD_INFO_DIR}
+        ${CMAKE_BINARY_DIR}/generated_tests
+    )
     target_compile_definitions(benchmark_suite PRIVATE
         MINISOLVER_BENCH_BUILD_TYPE="$<CONFIG>"
         MINISOLVER_BENCH_COMPILER_ID="${CMAKE_CXX_COMPILER_ID}"
@@ -472,6 +475,9 @@ if(MINISOLVER_BUILD_HOST_TESTS OR MINISOLVER_BUILD_TOOLS)
             ${ASSET_REGRESSION_REFERENCE_HEADER}
             ${IMPLICIT_SPARSE_RICCATI_TEST_MODELS}
     )
+    if(TARGET benchmark_suite)
+        add_dependencies(benchmark_suite minisolver_test_models)
+    endif()
 endif()
 
 if(MINISOLVER_BUILD_HOST_TESTS)

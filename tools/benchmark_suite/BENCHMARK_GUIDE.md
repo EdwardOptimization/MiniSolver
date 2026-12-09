@@ -72,6 +72,12 @@ We have defined 8 distinct configuration sets ("Archetypes") representing common
 * **Pros**: Deterministic execution time (microsecond scale).
 * **Cons**: Output is suboptimal; accuracy depends entirely on the feedback rate.
 
+### 🔄 9–11. Orthogonal Regime Scenarios
+In addition to the single-frame `CarModel` configuration archetypes above (`TURBO_MPC` through `SQP_RTI`, including `QUALITY_NOLS`), `benchmark_suite` runs three orthogonal regime checks in every smoke and paired `RT-G1` report:
+* **`CLOSED_LOOP_OBS`**: 15-frame cyclic closed-loop obstacle avoidance with receding-horizon primal trajectory shifting (`REUSE_PRIMAL`, `RESET_TO_MU_INIT`), rollout globalization, `SOC`, and a mid-maneuver lateral obstacle shift to expose tail-latency (`p99`/`max`) spikes across active-set transitions.
+* **`SCALED_SOFT_L1`**: Badly-conditioned ($10^3\times$) corridor tracking with active pure-L1 and mixed L1+L2 soft constraints solved under `OBJECTIVE_CONSTRAINT_SCALING`.
+* **`IMPLICIT_GL2`**: 5-state sparse chain solved with implicit midpoint (`GAUSS_LEGENDRE_2`) Newton integration and generated implicit sparse fused Riccati kernels.
+
 ---
 
 ## 2. Technical Component Guide
