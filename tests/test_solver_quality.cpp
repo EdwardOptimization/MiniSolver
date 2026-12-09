@@ -1002,6 +1002,156 @@ TEST(SolverQualityTest, MehrotraConvergenceAdvantage)
 }
 
 // =============================================================================
+// TEST 5b: Mehrotra barrier target must not stall (kernel-level contract)
+// In MEHROTRA mode detail::BarrierUpdateKernel::mehrotra_target_mu is the ONLY
+// writer of the barrier parameter: update_barrier_for_step_() skips update_mu()
+// for MEHROTRA, and compute_mehrotra_direction_() assigns context_.solve.mu
+// straight from this kernel's return value. The kernel is a pure function of its
+// arguments, so returning mu_curr unchanged for a stationary input is a fixed
+// point the solve loop can never leave. MONOTONE/ADAPTIVE may legitimately hold
+// mu steady because their gate is driven by a residual the Newton step actively
+// reduces; MEHROTRA has no such gate.
+// =============================================================================
+TEST(SolverQualityTest, MehrotraBarrierTargetDoesNotStallAboveFloor)
+{
+    SolverConfig config;
+    config.barrier_strategy = BarrierStrategy::MEHROTRA;
+    config.mu_init = 1e-1;
+    config.mu_final = 1e-6;
+
+    // A blocked predictor is a legal and, with active inequalities, common kernel
+    // input: when fraction-to-boundary cuts the affine step to almost nothing the
+    // affine complementarity does not improve (mu_aff >= mu_curr) and alpha_aff
+    // stays small. The ratios below are observed values from the tutorial model.
+    struct BlockedPredictor {
+        double mu_aff_ratio; // mu_aff / mu_curr
+        double alpha_aff;
+    };
+    const BlockedPredictor blocked_cases[] = {
+        { 1.0, 0.05 }, // affine step buys nothing
+        { 2.0, 0.05 }, // affine step makes complementarity worse
+        { 40.0, 0.13 }, // affine step is badly blocked
+    };
+
+    // Termination budget for the iterated kernel. Deliberately far above any
+    // solver iteration budget: this assertion pins that the schedule terminates,
+    // not how aggressively it centers. A budget close to config.max_iters would
+    // silently pin the centering constant itself, which is tuning, not contract.
+    constexpr int kTerminationBudget = 100000;
+
+    for (const BlockedPredictor& c : blocked_cases) {
+        const double mu_start = config.mu_init;
+        const double first_target = detail::BarrierUpdateKernel::mehrotra_target_mu(
+            config, mu_start, c.mu_aff_ratio * mu_start, c.alpha_aff, config.mu_final);
+
+        EXPECT_LT(first_target, mu_start)
+            << "mehrotra_target_mu returned its own input (mu_aff/mu_curr=" << c.mu_aff_ratio
+            << ", alpha_aff=" << c.alpha_aff
+            << "). The kernel is pure, so this is a permanent fixed point and it is the only "
+               "mu writer in MEHROTRA mode.";
+
+        // Iterating the kernel models a predictor that stays blocked forever. mu must
+        // still reach its floor in finitely many updates. This pins progress only; it
+        // does not pin any particular centering factor.
+        double mu = mu_start;
+        int steps = 0;
+        for (; steps < kTerminationBudget && mu > config.mu_final; ++steps) {
+            mu = detail::BarrierUpdateKernel::mehrotra_target_mu(
+                config, mu, c.mu_aff_ratio * mu, c.alpha_aff, config.mu_final);
+        }
+        EXPECT_LE(mu, config.mu_final)
+            << "barrier parameter stalled at " << mu << " after " << steps
+            << " kernel updates (mu_init=" << mu_start << ", mu_final=" << config.mu_final
+            << ", mu_aff/mu_curr=" << c.mu_aff_ratio << ", alpha_aff=" << c.alpha_aff << ").";
+    }
+}
+
+// =============================================================================
+// TEST 5c: End-to-end companion for TEST 5b.
+// MehrotraConvergenceAdvantage above parks the obstacle at obs_x = 100 so no
+// inequality is ever active and the affine step is never blocked. This test uses
+// the tutorial scenario (examples/01_car_tutorial): the reference path runs
+// straight through an obstacle at x = 12 m, so both the obstacle constraint and
+// the acceleration bound are active at the solution.
+// =============================================================================
+TEST(SolverQualityTest, MehrotraDrivesBarrierMuDownWithActiveObstacle)
+{
+    constexpr int N = 40;
+
+    auto make_config = [](BarrierStrategy strategy) {
+        SolverConfig config;
+        config.print_level = PrintLevel::NONE;
+        config.max_iters = 200;
+        config.barrier_strategy = strategy;
+        config.tol_con = 1e-5;
+        config.mu_final = 1e-6;
+        config.line_search_type = LineSearchType::FILTER;
+        config.integrator = IntegratorType::RUNGE_KUTTA_4;
+        return config;
+    };
+
+    auto setup_solver = [&](auto& solver) {
+        solver.set_dt(0.1);
+        for (int k = 0; k <= N; ++k) {
+            solver.set_parameter(k, "v_ref", 5.0);
+            solver.set_parameter(k, "x_ref", k * 0.1 * 5.0);
+            solver.set_parameter(k, "y_ref", 0.0);
+            solver.set_parameter(k, "w_vel", 1.0);
+            solver.set_parameter(k, "w_pos", 1.0);
+            solver.set_parameter(k, "w_acc", 0.1);
+            solver.set_parameter(k, "w_steer", 1.0);
+            solver.set_parameter(k, "w_theta", 0.1);
+            solver.set_parameter(k, "L", 2.5);
+            solver.set_parameter(k, "car_rad", 1.0);
+            solver.set_parameter(k, "obs_x", 12.0);
+            solver.set_parameter(k, "obs_y", 0.0);
+            solver.set_parameter(k, "obs_rad", 1.5);
+        }
+        solver.set_initial_state("x", 0.0);
+        solver.set_initial_state("y", 0.0);
+        solver.set_initial_state("theta", 0.0);
+        solver.set_initial_state("v", 0.0);
+        solver.rollout_dynamics();
+    };
+
+    // Constraint 4 of CarModel is the obstacle: g = (car_rad + obs_rad) - dist <= 0.
+    auto worst_obstacle_residual = [](const auto& solver) {
+        double worst = solver.get_constraint_val(0, 4);
+        for (int k = 1; k <= N; ++k) {
+            worst = std::max(worst, solver.get_constraint_val(k, 4));
+        }
+        return worst;
+    };
+
+    // Reference run: a barrier schedule known to work on this problem. If this
+    // fails, the scenario is broken, not MEHROTRA.
+    MiniSolver<CarModel, 50> solver_mono(
+        N, Backend::CPU_SERIAL, make_config(BarrierStrategy::MONOTONE));
+    setup_solver(solver_mono);
+    const SolverStatus status_mono = solver_mono.solve();
+    ASSERT_EQ(status_mono, SolverStatus::OPTIMAL)
+        << "reference MONOTONE run must solve the tutorial obstacle scenario";
+    ASSERT_GT(worst_obstacle_residual(solver_mono), -1e-3)
+        << "scenario guard: the obstacle constraint must be active at the solution, otherwise "
+           "the affine step is never blocked and this test cannot see the Mehrotra stall";
+
+    MiniSolver<CarModel, 50> solver_meh(
+        N, Backend::CPU_SERIAL, make_config(BarrierStrategy::MEHROTRA));
+    setup_solver(solver_meh);
+    const SolverStatus status_meh = solver_meh.solve();
+    const SolverInfo& info_meh = solver_meh.get_info();
+    const double tol_mu = make_config(BarrierStrategy::MEHROTRA).tol_mu;
+
+    EXPECT_TRUE(info_meh.mu <= tol_mu || status_meh == SolverStatus::OPTIMAL)
+        << "MEHROTRA left the barrier parameter above tolerance: status="
+        << status_to_string(status_meh) << ", iterations=" << info_meh.iterations
+        << ", mu=" << info_meh.mu << " (tol_mu=" << tol_mu
+        << "), termination_reason=" << termination_reason_to_string(info_meh.termination_reason)
+        << ". MONOTONE on the identical problem reached mu=" << solver_mono.get_info().mu << " in "
+        << solver_mono.get_info().iterations << " iterations.";
+}
+
+// =============================================================================
 // TEST 6: Initial Guess Quality Verification
 // Verifies that a shifted state/control guess still converges to a solution comparable
 // to a cold start on a slightly perturbed problem (simulating MPC re-solve).

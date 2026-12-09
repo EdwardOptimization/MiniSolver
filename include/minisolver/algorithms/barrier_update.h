@@ -64,8 +64,16 @@ struct BarrierUpdateKernel {
             }
         }
 
-        if (sigma > 1.0) {
-            sigma = 1.0;
+        // sigma == 1 is a fixed point: in MEHROTRA mode this function is the only
+        // writer of the barrier parameter, so returning mu_curr unchanged freezes the
+        // schedule for as long as the affine step stays blocked (mu_aff >= mu_curr),
+        // and a frozen mu also disables the mu-progress reset in
+        // ResidualStagnationMonitor::update(). Keep sigma strictly below 1 by a margin
+        // far above double round-off. This is a strictness margin, not a centering
+        // ceiling: sigma_base values that are already below it are left untouched.
+        constexpr double kSigmaMax = 0.999;
+        if (sigma > kSigmaMax) {
+            sigma = kSigmaMax;
         }
         if (sigma < 1e-4) {
             sigma = 1e-4;

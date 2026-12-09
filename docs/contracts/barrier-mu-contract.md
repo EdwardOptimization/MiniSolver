@@ -61,7 +61,7 @@ Out of scope:
 | `BARR-001` | `mu` is algorithmic barrier state, not a standalone convergence certificate. | `covered` |
 | `BARR-002` | Monotone strategy decreases `mu` only when centrality residual is ready. | `covered` |
 | `BARR-003` | Adaptive strategy targets a safety-scaled average complementarity gap while not increasing `mu`. | `covered` |
-| `BARR-004` | Mehrotra strategy computes target `mu` from affine complementarity and centering policy. | `covered` |
+| `BARR-004` | Mehrotra strategy computes target `mu` from affine complementarity and centering policy, and the resulting target is strictly below the current `mu` whenever `mu` is above its floor. | `covered` |
 | `BARR-005` | Internal `mu` must not be decreased below `objective_scale * mu_final`. | `covered` |
 | `BARR-006` | Barrier decrease must notify globalization strategies that depend on barrier history. | `covered` |
 | `BARR-007` | Warm-start `mu` reuse must be clamped to valid config bounds. | `covered` |
@@ -88,7 +88,7 @@ Out of scope:
 | `BARR-001` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceUsesTrueComplementarityGapSnapshot`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceUsesKktComplementarityNotBarrierTarget`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.ConvergenceRejectsLargeTrueComplementarityAtMuFinal` | `covered` |
 | `BARR-002` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.MonotoneBarrierDecreaseWaitsForCentralityReadiness` | `covered` |
 | `BARR-003` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.AdaptiveBarrierTargetsSafeAverageGapWithoutIncreasing` | `covered` |
-| `BARR-004` | `tests/test_bugfixes.cpp::BugfixTest.MehrotraMuAffIncludesL1SoftPair`, `tests/test_bugfixes.cpp::BugfixTest.MehrotraAffineMuUsesSeparatePrimalAndDualStepLengths` | `covered` |
+| `BARR-004` | `tests/test_bugfixes.cpp::BugfixTest.MehrotraMuAffIncludesL1SoftPair`, `tests/test_bugfixes.cpp::BugfixTest.MehrotraAffineMuUsesSeparatePrimalAndDualStepLengths`, `tests/test_solver_quality.cpp::SolverQualityTest.MehrotraBarrierTargetDoesNotStallAboveFloor`, `tests/test_solver_quality.cpp::SolverQualityTest.MehrotraDrivesBarrierMuDownWithActiveObstacle` | `covered` |
 | `BARR-005` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.BarrierUpdateDoesNotDecreaseBelowMuFinal`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.BarrierUpdateUsesCallerProvidedInternalFloor` | `covered` |
 | `BARR-006` | `tests/test_bugfixes.cpp::BugfixTest.FilterLineSearchClearsFilterOnBarrierUpdate`, `tests/test_bugfixes.cpp::BugfixTest.MeritLineSearchResetsNuOnBarrierUpdate` | `covered` |
 | `BARR-007` | `tests/test_config_regressions.cpp::ConfigRegressionTest.DefaultWarmStartResetsBarrierAndRegularization`, `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartCanReusePreviousBarrier`, `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartCanUseComplementarityGapBarrier`, `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartInvalidPrimalDualFallsBackToMuInit` | `covered` |
@@ -98,3 +98,8 @@ Out of scope:
 
 - No open P0 barrier update coverage gaps. Production tuning of strategy
   constants remains benchmark/replay work.
+- The Mehrotra centering ratio divides the affine complementarity average by the
+  barrier *parameter* rather than by the current complementarity average, so it
+  routinely exceeds 1 and the upper bound on `sigma` is load bearing rather than
+  defensive. Replacing the ratio with the textbook quantity is design work, not a
+  tuning change.
