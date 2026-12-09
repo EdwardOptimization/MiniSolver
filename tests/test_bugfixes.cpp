@@ -696,6 +696,28 @@ TEST(BugfixTest, MeritLineSearchResetsNuOnBarrierUpdate)
         << "MeritLineSearch merit_nu not reset to baseline 1000";
 }
 
+TEST(BugfixTest, MeaningfulBarrierDecreaseFiltersSubPercentStrictnessNudges)
+{
+    const double mu = 0.1;
+    EXPECT_FALSE(detail::BarrierUpdateKernel::is_meaningful_decrease(
+        detail::BarrierUpdateKernel::kSigmaMax * mu, mu));
+    EXPECT_TRUE(detail::BarrierUpdateKernel::is_meaningful_decrease(
+        detail::BarrierUpdateKernel::kMeaningfulDecreaseRatio * mu, mu));
+    EXPECT_TRUE(detail::BarrierUpdateKernel::is_meaningful_decrease(0.2 * mu, mu));
+
+    // When the current complementarity gap exceeds mu_curr, a productive affine
+    // step that reduces sigma * avg_gap below mu_curr advances mu immediately,
+    // while an incomplete reduction stays monotone-bounded by kSigmaMax * mu_curr.
+    SolverConfig config;
+    const double target_hold
+        = detail::BarrierUpdateKernel::mehrotra_target_mu(config, 0.05, 0.4, 0.5, 1e-6, 0.8);
+    EXPECT_DOUBLE_EQ(target_hold, detail::BarrierUpdateKernel::kSigmaMax * 0.05);
+
+    const double target_drop
+        = detail::BarrierUpdateKernel::mehrotra_target_mu(config, 0.05, 0.05, 0.85, 1e-6, 0.5);
+    EXPECT_LT(target_drop, 0.001);
+}
+
 // =============================================================================
 // Per-solve line-search α trace. The solver should log every step's α into
 // MiniSolver::get_alpha_log() so the user can inspect convergence behaviour.

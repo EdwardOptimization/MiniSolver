@@ -61,9 +61,9 @@ Out of scope:
 | `BARR-001` | `mu` is algorithmic barrier state, not a standalone convergence certificate. | `covered` |
 | `BARR-002` | Monotone strategy decreases `mu` only when centrality residual is ready. | `covered` |
 | `BARR-003` | Adaptive strategy targets a safety-scaled average complementarity gap while not increasing `mu`. | `covered` |
-| `BARR-004` | Mehrotra strategy computes target `mu` from affine complementarity and centering policy, and the resulting target is strictly below the current `mu` whenever `mu` is above its floor. | `covered` |
+| `BARR-004` | Mehrotra strategy computes centering `sigma` from `mu_aff` relative to the current average complementarity gap (or `mu_curr` when unconstrained) and monotone-bounds the resulting target strictly below `mu_curr` whenever `mu` is above its floor. | `covered` |
 | `BARR-005` | Internal `mu` must not be decreased below `objective_scale * mu_final`. | `covered` |
-| `BARR-006` | Barrier decrease must notify globalization strategies that depend on barrier history. | `covered` |
+| `BARR-006` | Meaningful barrier decrease (>= 1%) must notify globalization strategies that depend on barrier history; sub-percent strictness nudges preserve active filter/merit state. | `covered` |
 | `BARR-007` | Warm-start `mu` reuse must be clamped to valid config bounds. | `covered` |
 | `BARR-008` | Objective scaling multiplies internal `mu_init`, `mu_final`, restoration `mu`, warm-start bounds, and all barrier-strategy targets by the same horizon-wide objective factor; public config/info values remain raw. | `covered` |
 
@@ -90,7 +90,7 @@ Out of scope:
 | `BARR-003` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.AdaptiveBarrierTargetsSafeAverageGapWithoutIncreasing` | `covered` |
 | `BARR-004` | `tests/test_bugfixes.cpp::BugfixTest.MehrotraMuAffIncludesL1SoftPair`, `tests/test_bugfixes.cpp::BugfixTest.MehrotraAffineMuUsesSeparatePrimalAndDualStepLengths`, `tests/test_solver_quality.cpp::SolverQualityTest.MehrotraBarrierTargetDoesNotStallAboveFloor`, `tests/test_solver_quality.cpp::SolverQualityTest.MehrotraDrivesBarrierMuDownWithActiveObstacle` | `covered` |
 | `BARR-005` | `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.BarrierUpdateDoesNotDecreaseBelowMuFinal`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.BarrierUpdateUsesCallerProvidedInternalFloor` | `covered` |
-| `BARR-006` | `tests/test_bugfixes.cpp::BugfixTest.FilterLineSearchClearsFilterOnBarrierUpdate`, `tests/test_bugfixes.cpp::BugfixTest.MeritLineSearchResetsNuOnBarrierUpdate` | `covered` |
+| `BARR-006` | `tests/test_bugfixes.cpp::BugfixTest.FilterLineSearchClearsFilterOnBarrierUpdate`, `tests/test_bugfixes.cpp::BugfixTest.MeritLineSearchResetsNuOnBarrierUpdate`, `tests/test_bugfixes.cpp::BugfixTest.MeaningfulBarrierDecreaseFiltersSubPercentStrictnessNudges` | `covered` |
 | `BARR-007` | `tests/test_config_regressions.cpp::ConfigRegressionTest.DefaultWarmStartResetsBarrierAndRegularization`, `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartCanReusePreviousBarrier`, `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartCanUseComplementarityGapBarrier`, `tests/test_config_regressions.cpp::ConfigRegressionTest.WarmStartInvalidPrimalDualFallsBackToMuInit` | `covered` |
 | `BARR-008` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.ObjectiveScalingPreservesActiveConstraintCentralPath`, `tests/test_barrier_residual_contract.cpp::BarrierResidualContractTest.BarrierUpdateUsesCallerProvidedInternalFloor` | `covered` |
 
@@ -98,8 +98,5 @@ Out of scope:
 
 - No open P0 barrier update coverage gaps. Production tuning of strategy
   constants remains benchmark/replay work.
-- The Mehrotra centering ratio divides the affine complementarity average by the
-  barrier *parameter* rather than by the current complementarity average, so it
-  routinely exceeds 1 and the upper bound on `sigma` is load bearing rather than
-  defensive. Replacing the ratio with the textbook quantity is design work, not a
-  tuning change.
+- `BarrierUpdateKernel::update_mu()` still retains a legacy `MEHROTRA` switch arm
+  that is unused by the predictor-corrector solve route (`mehrotra_target_mu()`).

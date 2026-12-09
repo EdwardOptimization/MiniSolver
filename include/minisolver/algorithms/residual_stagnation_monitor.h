@@ -38,6 +38,8 @@ struct ResidualStagnationResult {
 // not the in-flight residual-stagnation window.
 class ResidualStagnationMonitor {
 public:
+    static constexpr double kMeaningfulMuDecreaseRatio = 0.99;
+
     void reset()
     {
         best_norm_ = 0.0;
@@ -71,11 +73,15 @@ public:
         }
         const double kkt_norm = std::max(primal_norm, std::max(dual_norm, complementarity_norm));
 
-        if (feasible_mode && has_progress_mu_ && sample.current_mu < progress_mu_) {
+        if (feasible_mode && has_progress_mu_
+            && sample.current_mu <= kMeaningfulMuDecreaseRatio * progress_mu_) {
             reset();
+            progress_mu_ = sample.current_mu;
+            has_progress_mu_ = true;
+        } else if (!has_progress_mu_ || sample.current_mu > progress_mu_) {
+            progress_mu_ = sample.current_mu;
+            has_progress_mu_ = true;
         }
-        progress_mu_ = sample.current_mu;
-        has_progress_mu_ = true;
 
         if (has_best_norm_ && feasible_mode != feasible_mode_) {
             reset();

@@ -272,6 +272,51 @@ TEST(TerminationTest, ResidualStagnationMonitorResetsOnFeasibleMuDecrease)
     EXPECT_EQ(result.reason, TerminationReason::RESIDUAL_STAGNATION);
 }
 
+TEST(TerminationTest, ResidualStagnationMonitorIgnoresSubPercentBarrierCreep)
+{
+    detail::ResidualStagnationMonitor monitor;
+    const detail::ResidualStagnationConfigView config {
+        true,
+        false,
+        false,
+        0,
+        5,
+        1e-3,
+        0.0,
+        1e-3,
+        1e-3,
+        1e-3,
+        10.0,
+    };
+
+    double mu = 1e-1;
+    const detail::ResidualStagnationSample initial {
+        1e-4,
+        1e-2,
+        1e-2,
+        mu,
+        0,
+    };
+    EXPECT_EQ(monitor.update(initial, config).status, SolverStatus::UNSOLVED);
+
+    // Sub-percent strictness nudges (0.999 * mu per blocked Mehrotra step) must
+    // not reset the stagnation window on every iteration.
+    detail::ResidualStagnationResult last_result;
+    for (int iter = 1; iter <= 5; ++iter) {
+        mu *= 0.999;
+        const detail::ResidualStagnationSample creeping {
+            1e-4,
+            1e-2,
+            1e-2,
+            mu,
+            iter,
+        };
+        last_result = monitor.update(creeping, config);
+    }
+    EXPECT_EQ(last_result.status, SolverStatus::INSUFFICIENT_PROGRESS);
+    EXPECT_EQ(last_result.reason, TerminationReason::RESIDUAL_STAGNATION);
+}
+
 TEST(TerminationTest, ResidualStagnationMonitorSkipsCallbacksAndFixedIteration)
 {
     detail::ResidualStagnationMonitor monitor;

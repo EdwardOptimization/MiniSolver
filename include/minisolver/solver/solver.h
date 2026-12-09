@@ -1343,9 +1343,12 @@ private:
     {
         GlobalizationResult result;
 
-        // Notify the line search if μ decreased during this step so it can
-        // discard barrier-dependent history (filter entries, ratcheted merit_nu).
-        if (line_search && context_.solve.mu < barrier_mu_at_residual_eval) {
+        // Notify the line search if μ made a meaningful decrease during this step so
+        // it can discard barrier-dependent history (filter entries, ratcheted merit_nu)
+        // without wiping history on sub-percent strictness-margin nudges.
+        if (line_search
+            && detail::BarrierUpdateKernel::is_meaningful_decrease(
+                context_.solve.mu, barrier_mu_at_residual_eval)) {
             line_search->on_barrier_update();
         }
 
@@ -1419,6 +1422,7 @@ private:
         FractionToBoundaryResult alpha_aff = compute_fraction_to_boundary_(affine_traj);
 
         double mu_curr = context_.solve.mu;
+        const double current_gap = compute_affine_barrier_mu_(traj, affine_traj, 0.0, 0.0);
         double mu_aff
             = compute_affine_barrier_mu_(traj, affine_traj, alpha_aff.primal, alpha_aff.dual);
         context_.metrics.last_mu_aff = mu_aff;
@@ -1429,8 +1433,8 @@ private:
                                                  << ", alpha_aff=" << alpha_aff.combined());
         }
 
-        double mu_target = detail::BarrierUpdateKernel::mehrotra_target_mu(
-            config, mu_curr, mu_aff, alpha_aff.combined(), internal_barrier_mu_(config.mu_final));
+        double mu_target = detail::BarrierUpdateKernel::mehrotra_target_mu(config, mu_curr, mu_aff,
+            alpha_aff.combined(), internal_barrier_mu_(config.mu_final), current_gap);
 
         // 2. Corrector Step
         // Solve with mu_target and affine correction term.
