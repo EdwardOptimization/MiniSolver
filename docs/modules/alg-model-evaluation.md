@@ -14,32 +14,33 @@ Owner layer:
 
 ## Purpose
 
-Own stage/terminal model evaluation dispatch, optional true/QP/SOC constraint
-packets, per-stage scale estimation, horizon-wide objective normalization, row
-scaling, generated/implicit dynamics dispatch, and soft-weight transformation.
+Own dual-entry value-only (`evaluate_stage_values`) and linearization-only
+(`evaluate_stage_linearization`) model dispatch, combined presolve evaluation,
+SOC trial constraint evaluation, per-stage scale estimation, horizon-wide
+objective normalization, row scaling, generated/implicit dynamics dispatch, and
+soft-weight transformation.
 
 ## Inputs
 
 | Input | Source | Assumptions |
 | --- | --- | --- |
-| `KnotPoint` state/control/parameters | Solver route/callback/trajectory | Values are model inputs. |
-| Model static functions | Handwritten or generated model | Optional functions detected with traits. |
-| `SolverConfig` and `dt` | Solver route | Integrator/scaling choices are valid. |
+| `StageIterate` state/control and `StageProblemData` parameters | Solver route/callback/trajectory | Values are model inputs. |
+| Model static functions | Handwritten or generated model | Dual-entry value and linearization hooks; optional SOC/traits detected at compile time. |
+| `SolverConfig` and `dt` | Solver route / `ProblemData` | Integrator/scaling choices are valid. |
 | Terminal flag | Solver route | Selects stage vs terminal packets. |
 
 ## Outputs
 
 | Output | Consumer | Meaning |
 | --- | --- | --- |
-| Cost, gradients, Hessians | Riccati and merit/filter | Objective packet. |
-| Dynamics residual and Jacobians | Riccati and residual checks | Discrete dynamics packet. |
-| Constraint residuals/Jacobians | Initialization, Riccati, residuals | QP/true/SOC packets. |
-| Scaling fields | Residual reporting and candidates | Active objective/row scales. |
-| Soft weights | Soft-constraint kernels | Per-knot L1/L2 weights. |
+| `cost`, `cost_unscaled`, `f_resid`, `g_val`, `g_true`, `g_unscaled` | Line search, initialization, Riccati RHS, residuals | Value-only packets on `StageIterate`. |
+| `q`, `r`, `Q`, `R`, `H`, `A`, `B`, `C`, `D` | Riccati factorization and KKT dual residual | Derivative packets on `StageLinearization`. |
+| `objective_scale`, `constraint_row_scale` | Residual reporting and scaling helpers | Active objective/row scales on `ProblemData`. |
+| `l1_weight`, `l2_weight` | Soft-constraint kernels | Per-stage L1/L2 weights on `StageProblemData`. |
 
 ## Owned State
 
-No owned persistent state; mutates caller-owned `KnotPoint`.
+No owned persistent state; mutates caller-owned `StageIterate`, `ProblemData`, and `StageLinearization`.
 
 ## Public API Surface
 

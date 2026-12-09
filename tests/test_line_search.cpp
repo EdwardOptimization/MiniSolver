@@ -1029,6 +1029,7 @@ public:
     double correction_ds = 0.0;
     double observed_soc_base_s = 0.0;
     double observed_trial_s = 0.0;
+    double observed_soc_alpha = 0.0;
     double observed_soc_rhs_g = 0.0;
 
     LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
@@ -1038,15 +1039,16 @@ public:
         return { true };
     }
 
-    LinearSolveResult solve_soc(const IterArray& barrier_traj, const ProbArray& /*prob_stages*/,
-        const LinArray& /*lin*/, const IterArray& soc_rhs_traj, DirArray& dir_out, int N,
-        double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/) override
+    LinearSolveResult solve_soc(const IterArray& active_traj, const ProbArray& /*prob_stages*/,
+        const LinArray& /*active_lin*/, const IterArray& soc_trial_traj, double soc_alpha,
+        const DirArray& /*base_dir*/, DirArray& dir_out, int N, double /*mu*/, double /*reg*/,
+        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/) override
     {
         called = true;
-        observed_soc_base_s = barrier_traj[0].s(0);
-        observed_trial_s = soc_rhs_traj[0].s(0);
-        observed_soc_rhs_g = soc_rhs_traj[0].g_val(0);
+        observed_soc_base_s = active_traj[0].s(0);
+        observed_trial_s = soc_trial_traj[0].s(0);
+        observed_soc_alpha = soc_alpha;
+        observed_soc_rhs_g = soc_trial_traj[0].g_val(0);
         for (int k = 0; k <= N; ++k) {
             dir_out[k].dx.setZero();
             dir_out[k].du.setZero();
@@ -1126,7 +1128,7 @@ TEST(LineSearchTest, FilterRejectsPureL2KktResidualIncrease)
            "L2 KKT residual increase is accepted.";
 }
 
-TEST(LineSearchTest, FilterSocUsesCandidateSlackAsCorrectionBase)
+TEST(LineSearchTest, FilterSocUsesActiveBaseAndTrialResidualPerIpoptEq27)
 {
     constexpr int N = 0;
     SolverConfig config;
@@ -1162,10 +1164,10 @@ TEST(LineSearchTest, FilterSocUsesCandidateSlackAsCorrectionBase)
 
     EXPECT_TRUE(result.soc_attempted);
     ASSERT_TRUE(linear_solver.called);
+    EXPECT_DOUBLE_EQ(linear_solver.observed_soc_base_s, 1.0)
+        << "Standard IPOPT Eq. (27) SOC solves for a full replaced step from the active iterate.";
     EXPECT_DOUBLE_EQ(linear_solver.observed_trial_s, 1.2);
-    EXPECT_DOUBLE_EQ(linear_solver.observed_soc_base_s, linear_solver.observed_trial_s)
-        << "SOC correction is applied to candidate, so the correction baseline must use "
-           "candidate slack/dual variables, not active ones.";
+    EXPECT_DOUBLE_EQ(linear_solver.observed_soc_alpha, 1.0);
 }
 
 TEST(LineSearchTest, FilterSocDampsCorrectionToStayInterior)
@@ -1183,7 +1185,7 @@ TEST(LineSearchTest, FilterSocDampsCorrectionToStayInterior)
     using Strategy = FilterLineSearch<Model, 1>;
     Strategy ls;
     SocCaptureLinearSolver linear_solver;
-    linear_solver.correction_ds = -2.4; // Full SOC would move trial slack 1.2 to -1.2.
+    linear_solver.correction_ds = -2.4; // Full replaced SOC step from active s=1.0 would hit -1.4.
     Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
     ProblemData<double, 1, 0, 1> problem(0.1);
     StrategyArrays<Strategy>::LinArray active_lin;
@@ -1206,11 +1208,159 @@ TEST(LineSearchTest, FilterSocDampsCorrectionToStayInterior)
     EXPECT_TRUE(result.soc_attempted);
     EXPECT_TRUE(result.soc_accepted);
     ASSERT_TRUE(linear_solver.called);
-    EXPECT_GT(alpha, 0.0)
-        << "SOC should be damped to an interior candidate instead of applying an invalid full "
-           "correction.";
+    EXPECT_NEAR(alpha, 0.5 / 2.4, 1e-12)
+        << "Accepted IPOPT SOC step must report alpha_soc damped from active by "
+           "fraction-to-boundary.";
     EXPECT_GT(trajectory.active()[0].s(0), 0.0);
-    EXPECT_NEAR(trajectory.active()[0].s(0), 0.6, 1e-12);
+    EXPECT_NEAR(trajectory.active()[0].s(0), 0.5, 1e-12);
+}
+
+namespace {
+struct TwoDimControlMaratosModel {
+    static constexpr int NX = 2;
+    static constexpr int NU = 2;
+    static constexpr int NC = 1;
+    static constexpr int NP = 0;
+    static constexpr std::array<const char*, NX> state_names = { "x0", "x1" };
+    static constexpr std::array<const char*, NU> control_names = { "u0", "u1" };
+    static constexpr std::array<const char*, NP> param_names = {};
+    static constexpr std::array<double, NC> constraint_weights = { 0.0 };
+    static constexpr std::array<int, NC> constraint_types = { 0 };
+
+    template <typename T>
+    static MSVec<T, NX> integrate(
+        const MSVec<T, NX>& x, const MSVec<T, NU>& u, const MSVec<T, NP>&, double, IntegratorType)
+    {
+        return x + u;
+    }
+
+    template <typename T>
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
+    {
+        iter.cost_unscaled = T(0.0);
+        iter.cost = T(0.0);
+        iter.g_unscaled(0) = T(-1.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+    }
+
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
+    {
+        const T x0 = iter.x(0);
+        const T x1 = iter.x(1);
+        iter.cost_unscaled = x0 + T(0.5) * x0 * x0 + T(0.01) * x1 * x1;
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = -x1 + T(2.0) * x0 * x0;
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setIdentity();
+        lin.B.setIdentity();
+    }
+
+    template <typename T, int Mode = 1>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C.setZero();
+        lin.D.setZero();
+    }
+
+    template <typename T, int Mode = 1>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T x0 = iter.x(0);
+        const T x1 = iter.x(1);
+        lin.q(0) = T(1.0) + x0;
+        lin.q(1) = T(0.02) * x1;
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.Q(0, 0) = T(1.0);
+        lin.Q(1, 1) = T(0.02);
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(4.0) * x0;
+        lin.C(0, 1) = T(-1.0);
+        lin.D.setZero();
+    }
+};
+} // namespace
+
+TEST(LineSearchTest, FilterSocResolvesMaratosCurvedBoundaryWithRealRiccatiSolver)
+{
+    constexpr int N = 1;
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.line_search_type = LineSearchType::FILTER;
+    config.hessian_approximation = HessianApproximation::OBJECTIVE_HESSIAN_ONLY;
+    config.line_search_max_iters = 1;
+    config.enable_soc = true;
+    config.soc_trigger_alpha = 0.1;
+    config.line_search_tau = 0.99;
+    config.min_barrier_slack = 1.0e-6;
+    config.filter_theta_max_factor = 1.0; // theta_max = 1.0 < parabolic trial violation 2.0
+
+    using Model = TwoDimControlMaratosModel;
+    using Strategy = FilterLineSearch<Model, 2>;
+    Strategy ls;
+    RiccatiSolver<Model, 2> riccati_solver;
+    Trajectory<StageIterate<double, 2, 2, 1>, 2> trajectory(N);
+    ProblemData<double, 1, 0, 2> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
+
+    auto& active = trajectory.active();
+    active[0].set_zero();
+    active[0].s(0) = 1.0;
+    active[0].lam(0) = 1.0e-5;
+    active[1].set_zero();
+    active[1].s(0) = 1.0e-5;
+    active[1].lam(0) = 1.0;
+
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.1, active_lin[0], false);
+    detail::evaluate_model_stage_raw<Model>(
+        active[1], problem[1], config, 0.0, active_lin[1], true);
+
+    const double mu = 1.0e-5;
+    ASSERT_TRUE(riccati_solver
+                    .solve(active, problem.stages, active_lin, dir, N, mu, 0.0,
+                        InertiaStrategy::REGULARIZATION, config)
+                    .ok);
+
+    // Without SOC, tangential step dx1 = (-1, 0) causes g(-1, 0) = +2.0 > theta_max = 1.0.
+    // With IPOPT Eq. (27) SOC, RiccatiSolver pulls x1(1) up onto the parabola x1 = 2*x0^2 = 2.0
+    // so constraint violation drops from 2.0 to 0 and the SOC step is accepted.
+    const LineSearchResult result
+        = ls.search(trajectory, problem, active_lin, dir, riccati_solver, dir_soc, mu, 0.0, config);
+
+    EXPECT_TRUE(result.soc_attempted);
+    EXPECT_TRUE(result.soc_accepted);
+    const double x0_accepted = trajectory.active()[1].x(0);
+    const double x1_accepted = trajectory.active()[1].x(1);
+    // First trial has alpha_0 = 0.99 -> g(-0.99, 0) = 2 * 0.99^2 = 1.9602 (> theta_max = 1.0),
+    // so IPOPT Eq. (27) produces d_x_soc = (-1.0, +1.9602) with alpha_soc = 1.0, cutting the
+    // parabolic violation from 1.9602 down to 2.0 - 1.9602 = 0.0398 (~50x reduction).
+    EXPECT_NEAR(x0_accepted, -1.0, 1e-3);
+    EXPECT_NEAR(x1_accepted, 2.0 * 0.99 * 0.99, 1e-3);
+    EXPECT_LT(trajectory.active()[1].g_true(0), 0.05);
 }
 
 TEST(LineSearchTest, FilterSocUsesModelSocConstraintOverride)

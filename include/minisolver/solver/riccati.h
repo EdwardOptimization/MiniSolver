@@ -40,6 +40,7 @@ template <int _NX, int _NU, int _NC, int MAX_N> struct RiccatiWorkspace {
     MSVec<double, NX> Vxx_d;
 
     bool has_valid_factors = false;
+    int factored_horizon = -1;
     LinearSolveResult last_factor_result { false };
 
     RiccatiWorkspace() = default;
@@ -69,7 +70,7 @@ template <typename ModelType, typename IterStage, typename ProbStage, typename L
     typename RicStage, typename AffStep = AffineSlackDual<double, IterStage::NC>>
 void compute_barrier_rhs_from_sigma(const IterStage& iter, const ProbStage& prob,
     const LinStage& lin, RicStage& ric, double mu, const SolverConfig& config,
-    const AffStep* aff_step = nullptr, const IterStage* soc_iter = nullptr)
+    const AffStep* aff_step = nullptr)
 {
     MSVec<double, IterStage::NC> grad_mod;
 
@@ -87,7 +88,7 @@ void compute_barrier_rhs_from_sigma(const IterStage& iter, const ProbStage& prob
             r_y += aff_step->ds(i) * aff_step->dlam(i);
         }
 
-        const double g_val_i = soc_iter ? soc_iter->g_val(i) : iter.g_val(i);
+        const double g_val_i = iter.g_val(i);
 
         if (detail::hard_constraint_row<ModelType>(i)) {
             double r_eq = g_val_i + s_i;
@@ -140,8 +141,7 @@ void compute_barrier_rhs_from_sigma(const IterStage& iter, const ProbStage& prob
 template <typename ModelType, typename IterStage, typename ProbStage, typename LinStage,
     typename RicStage, typename AffStep = AffineSlackDual<double, IterStage::NC>>
 void compute_barrier_derivatives(const IterStage& iter, const ProbStage& prob, const LinStage& lin,
-    RicStage& ric, double mu, const SolverConfig& config, const AffStep* aff_step = nullptr,
-    const IterStage* soc_iter = nullptr)
+    RicStage& ric, double mu, const SolverConfig& config, const AffStep* aff_step = nullptr)
 {
     for (int i = 0; i < IterStage::NC; ++i) {
         double s_i = iter.s(i);
@@ -199,14 +199,14 @@ void compute_barrier_derivatives(const IterStage& iter, const ProbStage& prob, c
     ric.H_bar.noalias() = lin.H + lin.D.transpose() * tempC;
 #endif
 
-    compute_barrier_rhs_from_sigma<ModelType>(iter, prob, lin, ric, mu, config, aff_step, soc_iter);
+    compute_barrier_rhs_from_sigma<ModelType>(iter, prob, lin, ric, mu, config, aff_step);
 }
 
 template <typename ModelType, typename IterStage, typename ProbStage, typename LinStage,
     typename DirStage, typename AffStep = DirStage>
 void recover_dual_search_directions(const IterStage& iter, const ProbStage& prob,
     const LinStage& lin, DirStage& dir, double mu, const SolverConfig& config,
-    const IterStage* soc_iter = nullptr, const AffStep* aff_step = nullptr)
+    const AffStep* aff_step = nullptr)
 {
     MSVec<double, IterStage::NC> constraint_step = lin.C * dir.dx + lin.D * dir.du;
 
@@ -225,12 +225,11 @@ void recover_dual_search_directions(const IterStage& iter, const ProbStage& prob
             r_y += aff_step->ds(i) * aff_step->dlam(i);
         }
 
-        const double g_val_i = soc_iter ? soc_iter->g_val(i) : iter.g_val(i);
+        const double g_val_i = iter.g_val(i);
 
         if (detail::hard_constraint_row<ModelType>(i)) {
             double r_prim = g_val_i + s_i;
             double term_rhs = -r_y + lam_i * (r_prim + constraint_step(i));
-
             dir.dlam(i) = (1.0 / s_i) * term_rhs;
             dir.ds(i) = -r_prim - constraint_step(i);
             dir.dsoft_s(i) = 0.0;
@@ -263,19 +262,41 @@ void recover_dual_search_directions(const IterStage& iter, const ProbStage& prob
             double dlam = sigma_val * (constraint_step(i) + eff_r);
             dir.dlam(i) = dlam;
 
-            dir.ds(i) = (-r_y - s_i * dlam) / lam_i;
             dir.dsoft_s(i) = -(r_z - soft_s_i * dlam) / soft_denom_i;
+            dir.ds(i) = (-r_y - s_i * dlam) / lam_i;
         } else {
             const double w = detail::effective_l2_soft_weight<ModelType>(prob, i, config);
             double r_prim_L2 = g_val_i + s_i - lam_i / w;
             double term_rhs = -r_y + lam_i * (r_prim_L2 + constraint_step(i));
             double factor = 1.0 / (s_i + lam_i / w);
-
             dir.dlam(i) = factor * term_rhs;
             dir.ds(i) = -r_prim_L2 - constraint_step(i) + dir.dlam(i) / w;
             dir.dsoft_s(i) = 0.0;
         }
     }
+}
+
+template <typename ModelType, typename IterStage, typename ProbStage>
+double compute_ipopt_soc_curvature_residual_row(const IterStage& active_iter,
+    const IterStage& trial_iter, const ProbStage& prob, double soc_alpha,
+    const SolverConfig& config, int row)
+{
+    const double one_minus_alpha = 1.0 - soc_alpha;
+    if (detail::hard_constraint_row<ModelType>(row)) {
+        const double r_active = active_iter.g_val(row) + active_iter.s(row);
+        const double r_trial = trial_iter.g_val(row) + trial_iter.s(row);
+        return r_trial - one_minus_alpha * r_active;
+    }
+    if (detail::active_l1_soft_constraint<ModelType>(prob, row, config)) {
+        const double r_active
+            = active_iter.g_val(row) + active_iter.s(row) - active_iter.soft_s(row);
+        const double r_trial = trial_iter.g_val(row) + trial_iter.s(row) - trial_iter.soft_s(row);
+        return r_trial - one_minus_alpha * r_active;
+    }
+    const double w = detail::effective_l2_soft_weight<ModelType>(prob, row, config);
+    const double r_active = active_iter.g_val(row) + active_iter.s(row) - active_iter.lam(row) / w;
+    const double r_trial = trial_iter.g_val(row) + trial_iter.s(row) - trial_iter.lam(row) / w;
+    return r_trial - one_minus_alpha * r_active;
 }
 
 template <typename MatrixType>
@@ -349,24 +370,22 @@ LinearSolveResult cpu_serial_factor_and_solve(const IterArray& traj, const ProbA
     const LinArray& lin, DirArray& dir_out, int N, double mu, double reg, InertiaStrategy strategy,
     const SolverConfig& config,
     RiccatiWorkspace<ModelType::NX, ModelType::NU, ModelType::NC, MAX_N>& ws,
-    const std::array<AffineSlackDual<double, ModelType::NC>, MAX_N + 1>* affine_dir = nullptr,
-    const IterArray* soc_traj = nullptr)
+    const std::array<AffineSlackDual<double, ModelType::NC>, MAX_N + 1>* affine_dir = nullptr)
 {
     constexpr int NX = ModelType::NX;
     constexpr int NU = ModelType::NU;
-    using IterStage = typename IterArray::value_type;
     using AffStep = AffineSlackDual<double, ModelType::NC>;
 
     ws.has_valid_factors = false;
+    ws.factored_horizon = -1;
     ws.last_factor_result = { false };
 
     LinearSolveResult result { true };
 
     for (int k = 0; k <= N; ++k) {
         const AffStep* aff_step = affine_dir ? &((*affine_dir)[k]) : nullptr;
-        const IterStage* soc_iter = soc_traj ? &((*soc_traj)[k]) : nullptr;
         compute_barrier_derivatives<ModelType>(
-            traj[k], prob_stages[k], lin[k], ws.stages[k], mu, config, aff_step, soc_iter);
+            traj[k], prob_stages[k], lin[k], ws.stages[k], mu, config, aff_step);
     }
 
     MSVec<double, NX> Vx = ws.stages[N].q_bar;
@@ -388,9 +407,7 @@ LinearSolveResult cpu_serial_factor_and_solve(const IterArray& traj, const ProbA
                 used_fused_kernel = true;
 
                 if (config.enable_defect_correction) {
-                    MSVec<double, NX> defect = soc_traj
-                        ? ((*soc_traj)[k].f_resid - (*soc_traj)[k + 1].x)
-                        : (traj[k].f_resid - traj[k + 1].x);
+                    MSVec<double, NX> defect = traj[k].f_resid - traj[k + 1].x;
                     MSVec<double, NX> Vxx_d = Vxx * defect;
                     MatOps::mult_add_transA_v(ric.q_bar, l.A, Vxx_d);
                     MatOps::mult_add_transA_v(ric.r_bar, l.B, Vxx_d);
@@ -403,9 +420,7 @@ LinearSolveResult cpu_serial_factor_and_solve(const IterArray& traj, const ProbA
             ws.VxxB.noalias() = Vxx * l.B;
 
             if (config.enable_defect_correction) {
-                MSVec<double, NX> defect = soc_traj
-                    ? ((*soc_traj)[k].f_resid - (*soc_traj)[k + 1].x)
-                    : (traj[k].f_resid - traj[k + 1].x);
+                MSVec<double, NX> defect = traj[k].f_resid - traj[k + 1].x;
                 ws.Vxx_d = Vxx * defect;
 
                 MatOps::mult_add_transA_v(ric.q_bar, l.A, Vx);
@@ -628,26 +643,24 @@ LinearSolveResult cpu_serial_factor_and_solve(const IterArray& traj, const ProbA
         const auto& l = lin[k];
         dir_out[k].du.noalias() = ric.K * dir_out[k].dx + ric.d;
 
-        MSVec<double, NX> defect = soc_traj ? ((*soc_traj)[k].f_resid - (*soc_traj)[k + 1].x)
-                                            : (traj[k].f_resid - traj[k + 1].x);
+        MSVec<double, NX> defect = traj[k].f_resid - traj[k + 1].x;
 
         dir_out[k + 1].dx.noalias() = l.A * dir_out[k].dx;
         MatOps::mult_add(dir_out[k + 1].dx, l.B, dir_out[k].du);
         dir_out[k + 1].dx += defect;
 
-        const IterStage* soc_iter = soc_traj ? &((*soc_traj)[k]) : nullptr;
         const AffStep* aff_step = affine_dir ? &((*affine_dir)[k]) : nullptr;
         recover_dual_search_directions<ModelType>(
-            traj[k], prob_stages[k], l, dir_out[k], mu, config, soc_iter, aff_step);
+            traj[k], prob_stages[k], l, dir_out[k], mu, config, aff_step);
     }
 
     dir_out[N].du.setZero();
-    const IterStage* soc_iter_N = soc_traj ? &((*soc_traj)[N]) : nullptr;
     const AffStep* aff_step_N = affine_dir ? &((*affine_dir)[N]) : nullptr;
     recover_dual_search_directions<ModelType>(
-        traj[N], prob_stages[N], lin[N], dir_out[N], mu, config, soc_iter_N, aff_step_N);
+        traj[N], prob_stages[N], lin[N], dir_out[N], mu, config, aff_step_N);
 
     ws.has_valid_factors = true;
+    ws.factored_horizon = N;
     ws.last_factor_result = result;
     return result;
 }
@@ -657,22 +670,19 @@ template <typename ModelType, int MAX_N, typename IterArray, typename ProbArray,
 LinearSolveResult cpu_serial_solve_with_factors(const IterArray& traj, const ProbArray& prob_stages,
     const LinArray& lin, DirArray& dir_out, int N, double mu, const SolverConfig& config,
     RiccatiWorkspace<ModelType::NX, ModelType::NU, ModelType::NC, MAX_N>& ws,
-    const std::array<AffineSlackDual<double, ModelType::NC>, MAX_N + 1>* affine_dir = nullptr,
-    const IterArray* soc_traj = nullptr)
+    const std::array<AffineSlackDual<double, ModelType::NC>, MAX_N + 1>* affine_dir = nullptr)
 {
-    if (!ws.has_valid_factors) {
+    if (!ws.has_valid_factors || ws.factored_horizon != N) {
         return { false };
     }
 
     constexpr int NX = ModelType::NX;
-    using IterStage = typename IterArray::value_type;
     using AffStep = AffineSlackDual<double, ModelType::NC>;
 
     for (int k = 0; k <= N; ++k) {
         const AffStep* aff_step = affine_dir ? &((*affine_dir)[k]) : nullptr;
-        const IterStage* soc_iter = soc_traj ? &((*soc_traj)[k]) : nullptr;
         compute_barrier_rhs_from_sigma<ModelType>(
-            traj[k], prob_stages[k], lin[k], ws.stages[k], mu, config, aff_step, soc_iter);
+            traj[k], prob_stages[k], lin[k], ws.stages[k], mu, config, aff_step);
     }
 
     MSVec<double, NX> Vx = ws.stages[N].q_bar;
@@ -684,8 +694,7 @@ LinearSolveResult cpu_serial_solve_with_factors(const IterArray& traj, const Pro
         const auto& Vxx_next = ws.stages[k + 1].Vxx;
 
         if (config.enable_defect_correction) {
-            MSVec<double, NX> defect = soc_traj ? ((*soc_traj)[k].f_resid - (*soc_traj)[k + 1].x)
-                                                : (traj[k].f_resid - traj[k + 1].x);
+            MSVec<double, NX> defect = traj[k].f_resid - traj[k + 1].x;
             ws.Vxx_d = Vxx_next * defect;
 
             MatOps::mult_add_transA_v(ric.q_bar, l.A, Vx);
@@ -716,24 +725,181 @@ LinearSolveResult cpu_serial_solve_with_factors(const IterArray& traj, const Pro
         const auto& l = lin[k];
         dir_out[k].du.noalias() = ric.K * dir_out[k].dx + ric.d;
 
-        MSVec<double, NX> defect = soc_traj ? ((*soc_traj)[k].f_resid - (*soc_traj)[k + 1].x)
-                                            : (traj[k].f_resid - traj[k + 1].x);
+        MSVec<double, NX> defect = traj[k].f_resid - traj[k + 1].x;
 
         dir_out[k + 1].dx.noalias() = l.A * dir_out[k].dx;
         MatOps::mult_add(dir_out[k + 1].dx, l.B, dir_out[k].du);
         dir_out[k + 1].dx += defect;
 
-        const IterStage* soc_iter = soc_traj ? &((*soc_traj)[k]) : nullptr;
         const AffStep* aff_step = affine_dir ? &((*affine_dir)[k]) : nullptr;
         recover_dual_search_directions<ModelType>(
-            traj[k], prob_stages[k], l, dir_out[k], mu, config, soc_iter, aff_step);
+            traj[k], prob_stages[k], l, dir_out[k], mu, config, aff_step);
     }
 
     dir_out[N].du.setZero();
-    const IterStage* soc_iter_N = soc_traj ? &((*soc_traj)[N]) : nullptr;
     const AffStep* aff_step_N = affine_dir ? &((*affine_dir)[N]) : nullptr;
     recover_dual_search_directions<ModelType>(
-        traj[N], prob_stages[N], lin[N], dir_out[N], mu, config, soc_iter_N, aff_step_N);
+        traj[N], prob_stages[N], lin[N], dir_out[N], mu, config, aff_step_N);
+
+    return { true, ws.last_factor_result.degraded_step, 0 };
+}
+
+// Standard IPOPT second-order correction (Wachter & Biegler 2006, Section 2.4, Eq. 27):
+// Computes the full replaced search direction d_soc = base_dir + delta_curv from active_traj,
+// reusing the active KKT factorization and replacing constraint/dynamics residuals with
+// c_soc = soc_alpha * c(z_active) + c(z_trial) (i.e., curvature delta c(z_trial) -
+// (1-alpha)*c(z_active)).
+template <typename ModelType, int MAX_N, typename IterArray, typename ProbArray, typename LinArray,
+    typename DirArray>
+LinearSolveResult cpu_serial_solve_soc_ipopt(const IterArray& active_traj,
+    const ProbArray& prob_stages, const LinArray& lin, const IterArray& trial_traj,
+    double soc_alpha, const DirArray& base_dir, DirArray& dir_out, int N,
+    const SolverConfig& config,
+    RiccatiWorkspace<ModelType::NX, ModelType::NU, ModelType::NC, MAX_N>& ws)
+{
+    if (!ws.has_valid_factors || ws.factored_horizon != N) {
+        return { false };
+    }
+
+    constexpr int NX = ModelType::NX;
+    constexpr int NU = ModelType::NU;
+    constexpr int NC = ModelType::NC;
+    const double one_minus_alpha = 1.0 - soc_alpha;
+
+    for (int k = 0; k <= N; ++k) {
+        auto& ric = ws.stages[k];
+        MSVec<double, NC> grad_mod;
+        for (int i = 0; i < NC; ++i) {
+            const double delta_r = compute_ipopt_soc_curvature_residual_row<ModelType>(
+                active_traj[k], trial_traj[k], prob_stages[k], soc_alpha, config, i);
+            grad_mod(i) = ric.sigma(i) * delta_r;
+        }
+#ifdef USE_CUSTOM_MATRIX
+        ric.q_bar.setZero();
+        MatOps::mult_add_transA_v(ric.q_bar, lin[k].C, grad_mod);
+        ric.r_bar.setZero();
+        MatOps::mult_add_transA_v(ric.r_bar, lin[k].D, grad_mod);
+#else
+        ric.q_bar.noalias() = lin[k].C.transpose() * grad_mod;
+        ric.r_bar.noalias() = lin[k].D.transpose() * grad_mod;
+#endif
+    }
+
+    MSVec<double, NX> Vx = ws.stages[N].q_bar;
+
+    for (int k = N - 1; k >= 0; --k) {
+        const auto& l = lin[k];
+        auto& ric = ws.stages[k];
+        auto& qfactor = ws.quu_factors[k];
+        const auto& Vxx_next = ws.stages[k + 1].Vxx;
+
+        if (config.enable_defect_correction) {
+            const MSVec<double, NX> defect_active = active_traj[k].f_resid - active_traj[k + 1].x;
+            const MSVec<double, NX> defect_trial = trial_traj[k].f_resid - trial_traj[k + 1].x;
+            const MSVec<double, NX> delta_defect = defect_trial - defect_active * one_minus_alpha;
+            ws.Vxx_d = Vxx_next * delta_defect;
+
+            MatOps::mult_add_transA_v(ric.q_bar, l.A, Vx);
+            MatOps::mult_add_transA_v(ric.q_bar, l.A, ws.Vxx_d);
+
+            MatOps::mult_add_transA_v(ric.r_bar, l.B, Vx);
+            MatOps::mult_add_transA_v(ric.r_bar, l.B, ws.Vxx_d);
+        } else {
+            MatOps::mult_add_transA_v(ric.q_bar, l.A, Vx);
+            MatOps::mult_add_transA_v(ric.r_bar, l.B, Vx);
+        }
+
+        if (qfactor.use_explicit_inv) {
+            ric.d.noalias() = -qfactor.Quu_inv * ric.r_bar;
+        } else {
+            ric.d = -ric.r_bar;
+            MatOps::solve_spd_inplace(qfactor.spd_solver, ric.d);
+        }
+
+        Vx = ric.q_bar;
+        MatOps::mult_add_transA_v(Vx, ric.H_bar, ric.d);
+    }
+
+    MSVec<double, NX> dx_curv;
+    dx_curv.setZero();
+    MSVec<double, NU> du_curv;
+
+    for (int k = 0; k <= N; ++k) {
+        const auto& ric = ws.stages[k];
+        const auto& l = lin[k];
+        const auto& active = active_traj[k];
+        const auto& trial = trial_traj[k];
+        const auto& prob = prob_stages[k];
+
+        if (k < N) {
+            du_curv.noalias() = ric.K * dx_curv + ric.d;
+        } else {
+            du_curv.setZero();
+        }
+
+        const MSVec<double, NC> cstep = l.C * dx_curv + l.D * du_curv;
+        MSVec<double, NC> ds_curv;
+        MSVec<double, NC> dlam_curv;
+        MSVec<double, NC> dsoft_s_curv;
+
+        for (int i = 0; i < NC; ++i) {
+            const double delta_r = compute_ipopt_soc_curvature_residual_row<ModelType>(
+                active, trial, prob, soc_alpha, config, i);
+            const double dlam_i = ric.sigma(i) * (cstep(i) + delta_r);
+            dlam_curv(i) = dlam_i;
+
+            if (detail::hard_constraint_row<ModelType>(i)) {
+                ds_curv(i) = -delta_r - cstep(i);
+                dsoft_s_curv(i) = 0.0;
+            } else if (detail::active_l1_soft_constraint<ModelType>(prob, i, config)) {
+                const double w = prob.l1_weight(i);
+                double lam_i = active.lam(i);
+                if (lam_i < config.min_barrier_slack) {
+                    lam_i = config.min_barrier_slack;
+                }
+                double soft_s_i = active.soft_s(i);
+                if (soft_s_i < config.min_barrier_slack) {
+                    soft_s_i = config.min_barrier_slack;
+                }
+                const double soft_dual_i = detail::positive_l1_soft_dual_gap(
+                    detail::l1_soft_dual_gap_from_values<ModelType>(prob, i, lam_i, soft_s_i), w,
+                    config);
+                const double soft_denom_i = detail::l1_soft_stationarity_denominator<ModelType>(
+                    prob, i, soft_s_i, soft_dual_i);
+                dsoft_s_curv(i) = (soft_s_i / soft_denom_i) * dlam_i;
+                ds_curv(i) = -delta_r - cstep(i) + dsoft_s_curv(i);
+            } else {
+                const double w = detail::effective_l2_soft_weight<ModelType>(prob, i, config);
+                ds_curv(i) = -delta_r - cstep(i) + dlam_i / w;
+                dsoft_s_curv(i) = 0.0;
+            }
+        }
+
+        MSVec<double, NX> dx_curv_next;
+        if (k < N) {
+            const MSVec<double, NX> defect_active = active_traj[k].f_resid - active_traj[k + 1].x;
+            const MSVec<double, NX> defect_trial = trial_traj[k].f_resid - trial_traj[k + 1].x;
+            const MSVec<double, NX> delta_defect = defect_trial - defect_active * one_minus_alpha;
+
+            dx_curv_next.noalias() = l.A * dx_curv;
+            MatOps::mult_add(dx_curv_next, l.B, du_curv);
+            dx_curv_next += delta_defect;
+        } else {
+            dx_curv_next.setZero();
+        }
+
+        dir_out[k].dx = base_dir[k].dx + dx_curv;
+        if (k < N) {
+            dir_out[k].du = base_dir[k].du + du_curv;
+        } else {
+            dir_out[k].du.setZero();
+        }
+        dir_out[k].ds = base_dir[k].ds + ds_curv;
+        dir_out[k].dlam = base_dir[k].dlam + dlam_curv;
+        dir_out[k].dsoft_s = base_dir[k].dsoft_s + dsoft_s_curv;
+
+        dx_curv = dx_curv_next;
+    }
 
     return { true, ws.last_factor_result.degraded_step, 0 };
 }
@@ -744,11 +910,10 @@ LinearSolveResult cpu_serial_solve(const IterArray& traj, const ProbArray& prob_
     const LinArray& lin, DirArray& dir_out, int N, double mu, double reg, InertiaStrategy strategy,
     const SolverConfig& config,
     RiccatiWorkspace<ModelType::NX, ModelType::NU, ModelType::NC, MAX_N>& ws,
-    const std::array<AffineSlackDual<double, ModelType::NC>, MAX_N + 1>* affine_dir = nullptr,
-    const IterArray* soc_traj = nullptr)
+    const std::array<AffineSlackDual<double, ModelType::NC>, MAX_N + 1>* affine_dir = nullptr)
 {
     return cpu_serial_factor_and_solve<ModelType, MAX_N>(
-        traj, prob_stages, lin, dir_out, N, mu, reg, strategy, config, ws, affine_dir, soc_traj);
+        traj, prob_stages, lin, dir_out, N, mu, reg, strategy, config, ws, affine_dir);
 }
 
 } // namespace minisolver

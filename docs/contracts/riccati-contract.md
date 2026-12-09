@@ -27,8 +27,8 @@ backend failure.
 
 | Kind | Values |
 | --- | --- |
-| Inputs | Evaluated trajectory packets, `mu`, `reg`, inertia strategy, config, optional affine/SOC data |
-| Outputs | Search directions, feedback gains, barrier-modified packets, `LinearSolveResult` |
+| Inputs | Evaluated `StageIterate`, `StageProblemData`, and `StageLinearization` buffers, `mu`, `reg`, inertia strategy, config, optional `AffineSlackDual` or SOC `StageIterate` |
+| Outputs | `StageDirection` array, cached Riccati factors (`K`, `Vxx`, `H_bar`, `sigma`, `QuuStageFactor`) in `RiccatiWorkspace`, `LinearSolveResult` |
 
 ## Contract IDs
 
@@ -43,6 +43,7 @@ backend failure.
 | `RIC-007` | Unsupported GPU backends fail explicitly and do not silently run CPU. | `covered` |
 | `RIC-008` | `LinearSolveResult` carries degraded-step diagnostics with the solve result. | `covered` |
 | `RIC-009` | The small-control degraded freeze may handle only near-semidefinite singular directions; genuine negative curvature must fail the linear attempt so regularization retry has precedence. | `covered` |
+| `RIC-010` | Vector-only factor-reuse back-solves (`solve_with_factors` and IPOPT Eq. 27 `solve_soc`) reuse cached active Riccati factors without re-factorizing or double-counting degraded-step diagnostics. | `covered` |
 
 ## Failure Semantics
 
@@ -66,6 +67,7 @@ backend failure.
 | `RIC-007` | `tests/test_features.cpp::FeaturesTest.GPUBackendUnsupportedFailsExplicitly`, `tests/test_config_regressions.cpp::ConfigRegressionTest.SetConfigPreservesConstructorBackend` | `covered` |
 | `RIC-008` | `tests/test_riccati.cpp::RiccatiTest.NearSemidefiniteQuuCanFreezeSingularControlDimension`, `tests/test_status.cpp::StatusTest.SolverInfoReportsDegradedRiccatiStep` | `covered` |
 | `RIC-009` | `tests/test_riccati.cpp::RiccatiTest.StronglyIndefiniteQuuFailsInsteadOfFreezingNegativeCurvature`, `tests/test_riccati.cpp::RiccatiTest.OffDiagonalIndefiniteQuuFailsInsteadOfFreezingNegativeCurvature`, `tests/test_status.cpp::StatusTest.RegularizationStrategyRejectsStationaryNegativeCurvature` | `covered` |
+| `RIC-010` | `tests/test_riccati.cpp::RiccatiTest.SolveWithFactorsMatchesFullRefactorizationSmallAndLargeControl`, `tests/test_riccati.cpp::RiccatiTest.SocSolveReusesActiveFactorizationWithoutRefactorizing`, `tests/test_bugfixes.cpp::BugfixTest.MehrotraIterationCallsOneFactorSolveAndOneBacksolvePerIteration` | `covered` |
 
 ## Open Gaps
 

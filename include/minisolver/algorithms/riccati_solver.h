@@ -41,23 +41,45 @@ public:
 
     LinearSolveResult solve_with_factors(const IterArray& traj, const ProbArray& prob_stages,
         const LinArray& lin, DirArray& dir_out, int N, double mu, const SolverConfig& config,
-        const AffSlackDualArray* affine_slack_dual = nullptr,
-        const IterArray* soc_rhs_traj = nullptr) override
+        const AffSlackDualArray* affine_slack_dual = nullptr) override
     {
         if (config.backend == Backend::GPU_MPX || config.backend == Backend::GPU_PCR) {
             return { false };
         }
 
-        return cpu_serial_solve_with_factors<Model, MAX_N>(traj, prob_stages, lin, dir_out, N, mu,
-            config, workspace, affine_slack_dual, soc_rhs_traj);
+        return cpu_serial_solve_with_factors<Model, MAX_N>(
+            traj, prob_stages, lin, dir_out, N, mu, config, workspace, affine_slack_dual);
     }
 
-    LinearSolveResult solve_soc(const IterArray& barrier_traj, const ProbArray& prob_stages,
-        const LinArray& lin, const IterArray& soc_rhs_traj, DirArray& dir_out, int N, double mu,
-        double reg, InertiaStrategy strategy, const SolverConfig& config) override
+    LinearSolveResult solve_soc(const IterArray& active_traj, const ProbArray& prob_stages,
+        const LinArray& active_lin, const IterArray& soc_trial_traj, double soc_alpha,
+        const DirArray& base_dir, DirArray& dir_out, int N, double mu, double reg,
+        InertiaStrategy strategy, const SolverConfig& config) override
     {
-        return cpu_serial_factor_and_solve<Model, MAX_N>(barrier_traj, prob_stages, lin, dir_out, N,
-            mu, reg, strategy, config, workspace, nullptr, &soc_rhs_traj);
+        if (config.backend == Backend::GPU_MPX || config.backend == Backend::GPU_PCR) {
+            return { false };
+        }
+
+        if (!workspace.has_valid_factors || workspace.factored_horizon != N) {
+            if (&dir_out != &base_dir) {
+                const LinearSolveResult factor_res
+                    = cpu_serial_factor_and_solve<Model, MAX_N>(active_traj, prob_stages,
+                        active_lin, dir_out, N, mu, reg, strategy, config, workspace);
+                if (!factor_res.ok) {
+                    return factor_res;
+                }
+            } else {
+                DirArray scratch_dir;
+                const LinearSolveResult factor_res
+                    = cpu_serial_factor_and_solve<Model, MAX_N>(active_traj, prob_stages,
+                        active_lin, scratch_dir, N, mu, reg, strategy, config, workspace);
+                if (!factor_res.ok) {
+                    return factor_res;
+                }
+            }
+        }
+        return cpu_serial_solve_soc_ipopt<Model, MAX_N>(active_traj, prob_stages, active_lin,
+            soc_trial_traj, soc_alpha, base_dir, dir_out, N, config, workspace);
     }
 
     bool refine_direction(const IterArray& traj, const LinArray& lin, DirArray& dir, int N,

@@ -1769,8 +1769,7 @@ public:
 
     LinearSolveResult solve_with_factors(const IterArray&, const ProbArray&, const LinArray&,
         DirArray&, int /*N*/, double /*mu*/, const SolverConfig& /*config*/,
-        const AffSlackDualArray* /*affine_dir*/ = nullptr,
-        const IterArray* /*soc_rhs_traj*/ = nullptr) override
+        const AffSlackDualArray* /*affine_dir*/ = nullptr) override
     {
         ++calls;
         return false; // corrector back-solve fails.
@@ -2169,12 +2168,10 @@ public:
 
     LinearSolveResult solve_with_factors(const IterArray& traj, const ProbArray& prob_stages,
         const LinArray& lin, DirArray& dir_out, int N, double mu, const SolverConfig& config,
-        const AffSlackDualArray* affine_dir = nullptr,
-        const IterArray* soc_rhs_traj = nullptr) override
+        const AffSlackDualArray* affine_dir = nullptr) override
     {
         ++backsolve_calls;
-        return Base::solve_with_factors(
-            traj, prob_stages, lin, dir_out, N, mu, config, affine_dir, soc_rhs_traj);
+        return Base::solve_with_factors(traj, prob_stages, lin, dir_out, N, mu, config, affine_dir);
     }
 };
 } // namespace

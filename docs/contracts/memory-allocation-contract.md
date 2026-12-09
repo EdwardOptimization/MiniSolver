@@ -47,7 +47,7 @@ Solve-time zero-allocation claims, allowed exclusions, and evidence ownership.
 | --- | --- | --- |
 | `MEM-001` | `tests/test_memory.cpp::MemoryTest.ZeroMalloc_Compliance_Test`, `tests/test_memory.cpp::MemoryTest.DefaultConfigSolveDoesNotAllocate` | `covered` |
 | `MEM-002` | `tests/test_memory.cpp::MemoryTest.ZeroMalloc_SolveAfterSetConfigDoesNotAllocate`, `tests/test_memory.cpp::MemoryTest.ZeroMalloc_FilterSOC_Path` | `covered` |
-| `MEM-003` | `tests/test_memory.cpp::MemoryTest.ZeroMalloc_ConfigMatrixSolve`, `tests/test_memory.cpp::MemoryTest.ZeroMalloc_ImplicitIntegrator`, `tests/test_riccati.cpp`, fixed-size `KnotPoint`/`Trajectory`/`RiccatiWorkspace` inspection | `covered` |
+| `MEM-003` | `tests/test_memory.cpp::MemoryTest.ZeroMalloc_ConfigMatrixSolve`, `tests/test_memory.cpp::MemoryTest.ZeroMalloc_ImplicitIntegrator`, `tests/test_riccati.cpp`, fixed-size `ProblemData`/`StageIterate`/`StageLinearization`/`StageDirection`/`Trajectory`/`RiccatiWorkspace` inspection | `covered` |
 | `MEM-004` | `docs/testing/testing-matrix.md`, `docs/architecture/api-logger-boundary-design.md`, `tests/test_memory.cpp` disables profiling/logging for zero-allocation claims | `covered` |
 | `MEM-005` | `tests/test_memory.cpp::MemoryTest.ZeroMalloc_GeneratedBicycleConstraintModel` | `covered` |
 | `MEM-006` | `docs/testing/testing-matrix.md`, `docs/architecture/snapshot-replay-design.md`, `tests/test_solver_snapshot.cpp` | `covered` |

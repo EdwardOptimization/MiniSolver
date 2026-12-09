@@ -60,7 +60,20 @@ struct {{MODEL_NAME}} {
 {{COMPUTE_SOC_CONSTRAINTS_BODY}}
     }
 
-    // --- 2. Discrete Dynamics Linearization (A, B) ---
+    // --- 2. Discrete Dynamics Linearization & Combined Evaluation (f_resid, A, B) ---
+    template<typename T, bool WriteResidual>
+    static void eval_dynamics_impl(
+        const StageIterate<T, NX, NU, NC>& ms_iter,
+        StageIterate<T, NX, NU, NC>* ms_out_iter,
+        const StageProblemData<T, NC, NP>& ms_prob,
+        IntegratorType type,
+        double dt,
+        StageLinearization<T, NX, NU, NC>& ms_lin)
+    {
+        (void)ms_out_iter;
+{{EVAL_DYNAMICS_LINEARIZATION_BODY}}
+    }
+
     template<typename T>
     static void eval_dynamics_linearization(
         const StageIterate<T, NX, NU, NC>& ms_iter,
@@ -69,7 +82,18 @@ struct {{MODEL_NAME}} {
         double dt,
         StageLinearization<T, NX, NU, NC>& ms_lin)
     {
-{{EVAL_DYNAMICS_LINEARIZATION_BODY}}
+        eval_dynamics_impl<T, false>(ms_iter, nullptr, ms_prob, type, dt, ms_lin);
+    }
+
+    template<typename T>
+    static void eval_dynamics_combined(
+        StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob,
+        IntegratorType type,
+        double dt,
+        StageLinearization<T, NX, NU, NC>& ms_lin)
+    {
+        eval_dynamics_impl<T, true>(ms_iter, &ms_iter, ms_prob, type, dt, ms_lin);
     }
 
     // --- 3. Stage & Terminal Cost + Constraint Linearization (q, r, Q, R, H, C, D) ---

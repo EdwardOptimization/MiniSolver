@@ -25,7 +25,7 @@ trust boundary.
 
 | ID | Requirement | Evidence status |
 | --- | --- | --- |
-| `PARAM-001` | Parameters are stored per knot in `KnotState::p`. | `covered` |
+| `PARAM-001` | Parameters are stored per stage in `StageProblemData::p` (`ProblemData`). | `covered` |
 | `PARAM-002` | Parameter setters validate horizon/stage/name/index/size and value finiteness before mutation. | `covered` |
 | `PARAM-003` | Generated model code may use parameters in cost, constraints, dynamics, and soft weights. | `covered` |
 | `PARAM-004` | Solver core treats parameterized modeling semantics as model/codegen-owned. | `covered` |

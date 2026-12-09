@@ -254,19 +254,23 @@ struct CarModel {
 
     }
 
-    // --- 2. Discrete Dynamics Linearization (A, B) ---
-    template<typename T>
-    static void eval_dynamics_linearization(
+    // --- 2. Discrete Dynamics Linearization & Combined Evaluation (f_resid, A, B) ---
+    template<typename T, bool WriteResidual>
+    static void eval_dynamics_impl(
         const StageIterate<T, NX, NU, NC>& ms_iter,
+        StageIterate<T, NX, NU, NC>* ms_out_iter,
         const StageProblemData<T, NC, NP>& ms_prob,
         IntegratorType type,
         double dt,
         StageLinearization<T, NX, NU, NC>& ms_lin)
     {
+        (void)ms_out_iter;
         (void)ms_iter;
         (void)ms_prob;
         (void)ms_lin;
         (void)dt;
+        T x = ms_iter.x(0);
+        T y = ms_iter.x(1);
         T theta = ms_iter.x(2);
         T v = ms_iter.x(3);
         T acc = ms_iter.u(0);
@@ -276,136 +280,163 @@ struct CarModel {
         switch(type) {
             case IntegratorType::EULER_EXPLICIT:
             {
-                T tmp_d0 = dt*sin(theta);
-                T tmp_d1 = dt*cos(theta);
-                T tmp_d2 = tan(steer);
-                T tmp_d3 = dt/L;
+                T tmp_d0 = dt*cos(theta);
+                T tmp_d1 = tmp_d0*v;
+                T tmp_d2 = dt*sin(theta);
+                T tmp_d3 = tmp_d2*v;
+                T tmp_d4 = tan(steer);
+                T tmp_d5 = dt/L;
+                T tmp_d6 = tmp_d4*tmp_d5;
+                if constexpr (WriteResidual) {
+                    ms_out_iter->f_resid(0) = tmp_d1 + x;
+                    ms_out_iter->f_resid(1) = tmp_d3 + y;
+                    ms_out_iter->f_resid(2) = theta + tmp_d6*v;
+                    ms_out_iter->f_resid(3) = acc*dt + v;
+                }
 
                 // Clear dynamics Jacobian A; nonzero entries are assigned below.
                 ms_lin.A.setZero();
                 ms_lin.A(0,0) = 1;
-                ms_lin.A(0,2) = -tmp_d0*v;
-                ms_lin.A(0,3) = tmp_d1;
+                ms_lin.A(0,2) = -tmp_d3;
+                ms_lin.A(0,3) = tmp_d0;
                 ms_lin.A(1,1) = 1;
-                ms_lin.A(1,2) = tmp_d1*v;
-                ms_lin.A(1,3) = tmp_d0;
+                ms_lin.A(1,2) = tmp_d1;
+                ms_lin.A(1,3) = tmp_d2;
                 ms_lin.A(2,2) = 1;
-                ms_lin.A(2,3) = tmp_d2*tmp_d3;
+                ms_lin.A(2,3) = tmp_d6;
                 ms_lin.A(3,3) = 1;
 
                 // Clear dynamics Jacobian B; nonzero entries are assigned below.
                 ms_lin.B.setZero();
-                ms_lin.B(2,1) = tmp_d3*v*(pow(tmp_d2, 2) + 1);
+                ms_lin.B(2,1) = tmp_d5*v*(pow(tmp_d4, 2) + 1);
                 ms_lin.B(3,0) = dt;
                 return;
             }
             case IntegratorType::RUNGE_KUTTA_2:
             {
-                T tmp_d0 = 0.5*dt;
-                T tmp_d1 = acc*tmp_d0 + v;
+                T tmp_d0 = acc*dt;
+                T tmp_d1 = 0.5*tmp_d0 + v;
                 T tmp_d2 = 1.0/L;
                 T tmp_d3 = tan(steer);
                 T tmp_d4 = tmp_d2*tmp_d3;
-                T tmp_d5 = theta + tmp_d0*tmp_d4*v;
-                T tmp_d6 = sin(tmp_d5);
-                T tmp_d7 = dt*tmp_d6;
-                T tmp_d8 = cos(tmp_d5);
-                T tmp_d9 = dt*tmp_d8;
-                T tmp_d10 = 0.5*pow(dt, 2);
-                T tmp_d11 = tmp_d10*tmp_d6;
-                T tmp_d12 = tmp_d1*tmp_d4;
-                T tmp_d13 = tmp_d10*tmp_d8;
-                T tmp_d14 = tmp_d1*tmp_d2*(pow(tmp_d3, 2) + 1);
-                T tmp_d15 = tmp_d14*v;
+                T tmp_d5 = dt*tmp_d4;
+                T tmp_d6 = theta + 0.5*tmp_d5*v;
+                T tmp_d7 = cos(tmp_d6);
+                T tmp_d8 = dt*tmp_d7;
+                T tmp_d9 = tmp_d1*tmp_d8;
+                T tmp_d10 = sin(tmp_d6);
+                T tmp_d11 = dt*tmp_d10;
+                T tmp_d12 = tmp_d1*tmp_d11;
+                T tmp_d13 = 0.5*pow(dt, 2);
+                T tmp_d14 = tmp_d10*tmp_d13;
+                T tmp_d15 = tmp_d1*tmp_d4;
+                T tmp_d16 = tmp_d13*tmp_d7;
+                T tmp_d17 = tmp_d1*tmp_d2*(pow(tmp_d3, 2) + 1);
+                T tmp_d18 = tmp_d17*v;
+                if constexpr (WriteResidual) {
+                    ms_out_iter->f_resid(0) = tmp_d9 + x;
+                    ms_out_iter->f_resid(1) = tmp_d12 + y;
+                    ms_out_iter->f_resid(2) = theta + tmp_d1*tmp_d5;
+                    ms_out_iter->f_resid(3) = tmp_d0 + v;
+                }
 
                 // Clear dynamics Jacobian A; nonzero entries are assigned below.
                 ms_lin.A.setZero();
                 ms_lin.A(0,0) = 1;
-                ms_lin.A(0,2) = -tmp_d1*tmp_d7;
-                ms_lin.A(0,3) = -tmp_d11*tmp_d12 + tmp_d9;
+                ms_lin.A(0,2) = -tmp_d12;
+                ms_lin.A(0,3) = -tmp_d14*tmp_d15 + tmp_d8;
                 ms_lin.A(1,1) = 1;
-                ms_lin.A(1,2) = tmp_d1*tmp_d9;
-                ms_lin.A(1,3) = tmp_d12*tmp_d13 + tmp_d7;
+                ms_lin.A(1,2) = tmp_d9;
+                ms_lin.A(1,3) = tmp_d11 + tmp_d15*tmp_d16;
                 ms_lin.A(2,2) = 1;
-                ms_lin.A(2,3) = dt*tmp_d4;
+                ms_lin.A(2,3) = tmp_d5;
                 ms_lin.A(3,3) = 1;
 
                 // Clear dynamics Jacobian B; nonzero entries are assigned below.
                 ms_lin.B.setZero();
-                ms_lin.B(0,0) = tmp_d13;
-                ms_lin.B(0,1) = -tmp_d11*tmp_d15;
-                ms_lin.B(1,0) = tmp_d11;
-                ms_lin.B(1,1) = tmp_d13*tmp_d15;
-                ms_lin.B(2,0) = tmp_d10*tmp_d4;
-                ms_lin.B(2,1) = dt*tmp_d14;
+                ms_lin.B(0,0) = tmp_d16;
+                ms_lin.B(0,1) = -tmp_d14*tmp_d18;
+                ms_lin.B(1,0) = tmp_d14;
+                ms_lin.B(1,1) = tmp_d16*tmp_d18;
+                ms_lin.B(2,0) = tmp_d13*tmp_d4;
+                ms_lin.B(2,1) = dt*tmp_d17;
                 ms_lin.B(3,0) = dt;
                 return;
             }
             case IntegratorType::RUNGE_KUTTA_4:
             {
-                T tmp_d0 = sin(theta);
+                T tmp_d0 = cos(theta);
                 T tmp_d1 = acc*dt;
                 T tmp_d2 = 0.5*tmp_d1 + v;
                 T tmp_d3 = 1.0/L;
                 T tmp_d4 = tan(steer);
                 T tmp_d5 = tmp_d3*tmp_d4;
-                T tmp_d6 = 0.5*tmp_d5;
-                T tmp_d7 = dt*tmp_d6*v + theta;
-                T tmp_d8 = sin(tmp_d7);
+                T tmp_d6 = tmp_d5*v;
+                T tmp_d7 = 0.5*dt*tmp_d6 + theta;
+                T tmp_d8 = cos(tmp_d7);
                 T tmp_d9 = 2*tmp_d8;
                 T tmp_d10 = tmp_d1 + v;
-                T tmp_d11 = dt*tmp_d2;
-                T tmp_d12 = tmp_d11*tmp_d5;
+                T tmp_d11 = tmp_d2*tmp_d5;
+                T tmp_d12 = dt*tmp_d11;
                 T tmp_d13 = theta + tmp_d12;
-                T tmp_d14 = sin(tmp_d13);
+                T tmp_d14 = cos(tmp_d13);
                 T tmp_d15 = tmp_d10*tmp_d14;
                 T tmp_d16 = theta + 0.5*tmp_d12;
-                T tmp_d17 = sin(tmp_d16);
+                T tmp_d17 = cos(tmp_d16);
                 T tmp_d18 = 2*tmp_d17;
                 T tmp_d19 = 0.16666666666666666*dt;
-                T tmp_d20 = cos(theta);
-                T tmp_d21 = cos(tmp_d7);
-                T tmp_d22 = 2*tmp_d21;
-                T tmp_d23 = cos(tmp_d13);
-                T tmp_d24 = cos(tmp_d16);
-                T tmp_d25 = 2*tmp_d24;
-                T tmp_d26 = 1.0*dt;
-                T tmp_d27 = tmp_d26*tmp_d8;
-                T tmp_d28 = tmp_d2*tmp_d5;
-                T tmp_d29 = dt*tmp_d5;
-                T tmp_d30 = tmp_d17*tmp_d26;
-                T tmp_d31 = tmp_d10*tmp_d23;
-                T tmp_d32 = tmp_d21*tmp_d26;
-                T tmp_d33 = tmp_d24*tmp_d26;
-                T tmp_d34 = pow(dt, 2)*tmp_d6;
-                T tmp_d35 = tmp_d2*tmp_d34;
-                T tmp_d36 = tmp_d3*(pow(tmp_d4, 2) + 1);
-                T tmp_d37 = tmp_d36*v;
-                T tmp_d38 = tmp_d2*tmp_d37;
-                T tmp_d39 = pow(tmp_d2, 2)*tmp_d36;
-                T tmp_d40 = tmp_d11*tmp_d36;
+                T tmp_d20 = tmp_d19*(tmp_d0*v + tmp_d15 + tmp_d18*tmp_d2 + tmp_d2*tmp_d9);
+                T tmp_d21 = sin(theta);
+                T tmp_d22 = sin(tmp_d7);
+                T tmp_d23 = 2*tmp_d22;
+                T tmp_d24 = sin(tmp_d13);
+                T tmp_d25 = tmp_d10*tmp_d24;
+                T tmp_d26 = sin(tmp_d16);
+                T tmp_d27 = 2*tmp_d26;
+                T tmp_d28 = tmp_d2*tmp_d23 + tmp_d2*tmp_d27 + tmp_d21*v + tmp_d25;
+                T tmp_d29 = 1.0*dt;
+                T tmp_d30 = tmp_d22*tmp_d29;
+                T tmp_d31 = dt*tmp_d5;
+                T tmp_d32 = tmp_d26*tmp_d29;
+                T tmp_d33 = tmp_d29*tmp_d8;
+                T tmp_d34 = tmp_d17*tmp_d29;
+                T tmp_d35 = 0.5*pow(dt, 2);
+                T tmp_d36 = tmp_d35*tmp_d5;
+                T tmp_d37 = tmp_d11*tmp_d35;
+                T tmp_d38 = tmp_d3*(pow(tmp_d4, 2) + 1);
+                T tmp_d39 = tmp_d38*v;
+                T tmp_d40 = tmp_d2*tmp_d39;
+                T tmp_d41 = pow(tmp_d2, 2)*tmp_d38;
+                T tmp_d42 = tmp_d2*tmp_d38;
+                T tmp_d43 = dt*tmp_d42;
+                if constexpr (WriteResidual) {
+                    ms_out_iter->f_resid(0) = tmp_d20 + x;
+                    ms_out_iter->f_resid(1) = tmp_d19*tmp_d28 + y;
+                    ms_out_iter->f_resid(2) = theta + tmp_d19*(tmp_d10*tmp_d5 + 4*tmp_d11 + tmp_d6);
+                    ms_out_iter->f_resid(3) = 1.0*tmp_d1 + v;
+                }
 
                 // Clear dynamics Jacobian A; nonzero entries are assigned below.
                 ms_lin.A.setZero();
                 ms_lin.A(0,0) = 1;
-                ms_lin.A(0,2) = tmp_d19*(-tmp_d0*v - tmp_d15 - tmp_d18*tmp_d2 - tmp_d2*tmp_d9);
-                ms_lin.A(0,3) = tmp_d19*(-tmp_d15*tmp_d29 + tmp_d20 + tmp_d22 + tmp_d23 + tmp_d25 - tmp_d27*tmp_d28 - tmp_d28*tmp_d30);
+                ms_lin.A(0,2) = -tmp_d19*tmp_d28;
+                ms_lin.A(0,3) = tmp_d19*(tmp_d0 - tmp_d11*tmp_d30 - tmp_d11*tmp_d32 + tmp_d14 + tmp_d18 - tmp_d25*tmp_d31 + tmp_d9);
                 ms_lin.A(1,1) = 1;
-                ms_lin.A(1,2) = tmp_d19*(tmp_d2*tmp_d22 + tmp_d2*tmp_d25 + tmp_d20*v + tmp_d31);
-                ms_lin.A(1,3) = tmp_d19*(tmp_d0 + tmp_d14 + tmp_d18 + tmp_d28*tmp_d32 + tmp_d28*tmp_d33 + tmp_d29*tmp_d31 + tmp_d9);
+                ms_lin.A(1,2) = tmp_d20;
+                ms_lin.A(1,3) = tmp_d19*(tmp_d11*tmp_d33 + tmp_d11*tmp_d34 + tmp_d15*tmp_d31 + tmp_d21 + tmp_d23 + tmp_d24 + tmp_d27);
                 ms_lin.A(2,2) = 1;
-                ms_lin.A(2,3) = tmp_d26*tmp_d5;
+                ms_lin.A(2,3) = tmp_d29*tmp_d5;
                 ms_lin.A(3,3) = 1;
 
                 // Clear dynamics Jacobian B; nonzero entries are assigned below.
                 ms_lin.B.setZero();
-                ms_lin.B(0,0) = tmp_d19*(dt*tmp_d23 - tmp_d15*tmp_d34 - tmp_d17*tmp_d35 + tmp_d32 + tmp_d33);
-                ms_lin.B(0,1) = tmp_d19*(-tmp_d15*tmp_d40 - tmp_d27*tmp_d38 - tmp_d30*tmp_d39);
-                ms_lin.B(1,0) = tmp_d19*(dt*tmp_d14 + tmp_d24*tmp_d35 + tmp_d27 + tmp_d30 + tmp_d31*tmp_d34);
-                ms_lin.B(1,1) = tmp_d19*(tmp_d31*tmp_d40 + tmp_d32*tmp_d38 + tmp_d33*tmp_d39);
-                ms_lin.B(2,0) = tmp_d34;
-                ms_lin.B(2,1) = tmp_d19*(tmp_d10*tmp_d36 + 4*tmp_d2*tmp_d36 + tmp_d37);
-                ms_lin.B(3,0) = tmp_d26;
+                ms_lin.B(0,0) = tmp_d19*(dt*tmp_d14 - tmp_d25*tmp_d36 - tmp_d26*tmp_d37 + tmp_d33 + tmp_d34);
+                ms_lin.B(0,1) = tmp_d19*(-tmp_d25*tmp_d43 - tmp_d30*tmp_d40 - tmp_d32*tmp_d41);
+                ms_lin.B(1,0) = tmp_d19*(dt*tmp_d24 + tmp_d15*tmp_d36 + tmp_d17*tmp_d37 + tmp_d30 + tmp_d32);
+                ms_lin.B(1,1) = tmp_d19*(tmp_d15*tmp_d43 + tmp_d33*tmp_d40 + tmp_d34*tmp_d41);
+                ms_lin.B(2,0) = tmp_d36;
+                ms_lin.B(2,1) = tmp_d19*(tmp_d10*tmp_d38 + tmp_d39 + 4*tmp_d42);
+                ms_lin.B(3,0) = tmp_d29;
                 return;
             }
             case IntegratorType::EULER_IMPLICIT:
@@ -416,6 +447,28 @@ struct CarModel {
                 detail::reject_invalid_argument("DISCRETE integrator requires Next(state) dynamics");
         }
         detail::reject_invalid_argument("Unsupported integrator type");
+    }
+
+    template<typename T>
+    static void eval_dynamics_linearization(
+        const StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob,
+        IntegratorType type,
+        double dt,
+        StageLinearization<T, NX, NU, NC>& ms_lin)
+    {
+        eval_dynamics_impl<T, false>(ms_iter, nullptr, ms_prob, type, dt, ms_lin);
+    }
+
+    template<typename T>
+    static void eval_dynamics_combined(
+        StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob,
+        IntegratorType type,
+        double dt,
+        StageLinearization<T, NX, NU, NC>& ms_lin)
+    {
+        eval_dynamics_impl<T, true>(ms_iter, &ms_iter, ms_prob, type, dt, ms_lin);
     }
 
     // --- 3. Stage & Terminal Cost + Constraint Linearization (q, r, Q, R, H, C, D) ---

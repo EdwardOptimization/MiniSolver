@@ -38,6 +38,20 @@ namespace detail {
     template <typename M, typename T>
     inline constexpr bool has_dynamics_continuous_v = has_dynamics_continuous<M, T>::value;
 
+    template <typename M, typename = void> struct has_eval_dynamics_combined : std::false_type { };
+
+    template <typename M>
+    struct has_eval_dynamics_combined<M,
+        std::void_t<decltype(M::template eval_dynamics_combined<double>(
+            std::declval<StageIterate<double, M::NX, M::NU, M::NC>&>(),
+            std::declval<const StageProblemData<double, M::NC, M::NP>&>(),
+            std::declval<IntegratorType>(), std::declval<double>(),
+            std::declval<StageLinearization<double, M::NX, M::NU, M::NC>&>()))>> : std::true_type {
+    };
+
+    template <typename M>
+    inline constexpr bool has_eval_dynamics_combined_v = has_eval_dynamics_combined<M>::value;
+
     inline bool is_implicit_integrator(IntegratorType type)
     {
         return type == IntegratorType::EULER_IMPLICIT || type == IntegratorType::GAUSS_LEGENDRE_2
@@ -461,8 +475,12 @@ namespace detail {
                     "Implicit integrator requires Model::dynamics_continuous()");
             }
         }
-        iter.f_resid = Model::integrate(iter.x, iter.u, prob.p, dt, type);
-        Model::template eval_dynamics_linearization<double>(iter, prob, type, dt, lin);
+        if constexpr (has_eval_dynamics_combined_v<Model>) {
+            Model::template eval_dynamics_combined<double>(iter, prob, type, dt, lin);
+        } else {
+            iter.f_resid = Model::integrate(iter.x, iter.u, prob.p, dt, type);
+            Model::template eval_dynamics_linearization<double>(iter, prob, type, dt, lin);
+        }
     }
 
     template <typename Model, typename IterStage, typename ProbStage, typename LinStage>

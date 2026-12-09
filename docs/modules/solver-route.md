@@ -40,11 +40,13 @@ and top-level failure/status projection.
 
 | State | Lifetime | Notes |
 | --- | --- | --- |
-| `Trajectory` | Solver lifetime | Active/candidate buffers. |
+| `Trajectory` (`StageIterate` x 2) | Solver lifetime | Active/trial iterate buffers. |
+| `ProblemData` (`problem_`) | Solver lifetime | Single-copy per-stage parameters, soft weights, scales, and `dt`. |
+| `LinArray` (`linearization_`) | Solver lifetime | Single-copy per-stage Jacobians, gradients, and Hessians. |
+| `DirArray` / `AffSlackDualArray` | Solver lifetime | Primary direction (`dir_main_`), SOC direction (`dir_soc_`), and Mehrotra affine slack/dual (`aff_slack_dual_`). |
+| `active_values_fresh_`, `active_linearization_fresh_` | Solver lifetime | Tracks whether active iterate values and linearization are already current so outer steps and postsolve skip duplicate evaluations. |
 | `SolverContext` | Solver lifetime | Algorithmic and diagnostic state. |
-| `dt_traj` | Solver lifetime | Per-interval time steps. |
 | Linear solver and line-search strategy | Rebuilt when config plan is dirty | Internal implementation choice. |
-| Name maps | Solver lifetime | State/control/parameter lookup. |
 | Callback state | Solver lifetime | Model update hook and user pointer. |
 
 ## Public API Surface

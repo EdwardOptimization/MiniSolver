@@ -1652,17 +1652,18 @@ class OptimalControlModel:
 
             A_expr = x_next_expr.jacobian(x_vec)
             B_expr = x_next_expr.jacobian(u_vec)
-            all_dyn_jac_exprs.extend([A_expr, B_expr])
+            all_dyn_jac_exprs.extend([x_next_expr, A_expr, B_expr])
 
             if integrator_type in labels:
                 target_A_expr = A_expr
                 target_B_expr = B_expr
 
             repl_dyn, reduced_dyn = sp.cse(
-                [A_expr, B_expr],
+                [x_next_expr, A_expr, B_expr],
                 symbols=sp.numbered_symbols("tmp_d"),
             )
 
+            body_indent = "                " if self.dynamics_mode == "dot" else "        "
             if self.dynamics_mode == "dot":
                 for label in labels:
                     code += f"            case IntegratorType::{label}:\n"
@@ -1674,29 +1675,36 @@ class OptimalControlModel:
                 code += "        }\n"
                 code += "        (void)dt;\n"
 
-            code += self._emit_cse_assignments(repl_dyn, indent="                ")
+            code += self._emit_cse_assignments(repl_dyn, indent=body_indent)
 
             if nx > 0:
-                mat = reduced_dyn[0]
+                x_next_red = reduced_dyn[0]
+                code += f"{body_indent}if constexpr (WriteResidual) {{\n"
+                for r in range(nx):
+                    val = self._matrix_entry(x_next_red, nx, 1, r, 0)
+                    code += f"{body_indent}    ms_out_iter->f_resid({r}) = {sp.ccode(val)};\n"
+                code += f"{body_indent}}}\n"
+
+                mat = reduced_dyn[1]
                 code += self._emit_clear_block(
                     "ms_lin",
                     ["A"],
                     "Clear dynamics Jacobian A; nonzero entries are assigned below.",
-                    indent="                ",
+                    indent=body_indent,
                 )
                 code += self._emit_sparse_packet_assign(
-                    "ms_lin", "A", mat, nx, nx, indent="                ")
+                    "ms_lin", "A", mat, nx, nx, indent=body_indent)
 
             if nx > 0 and nu > 0:
-                mat = reduced_dyn[1]
+                mat = reduced_dyn[2]
                 code += self._emit_clear_block(
                     "ms_lin",
                     ["B"],
                     "Clear dynamics Jacobian B; nonzero entries are assigned below.",
-                    indent="                ",
+                    indent=body_indent,
                 )
                 code += self._emit_sparse_packet_assign(
-                    "ms_lin", "B", mat, nx, nu, indent="                ")
+                    "ms_lin", "B", mat, nx, nu, indent=body_indent)
 
             if self.dynamics_mode == "dot":
                 code += "                return;\n"

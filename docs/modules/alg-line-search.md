@@ -22,17 +22,16 @@ accepted-step refresh, SOC integration points, and barrier-update history reset.
 
 | Input | Source | Assumptions |
 | --- | --- | --- |
-| Active trajectory and directions | Riccati solve | Direction fields are current. |
-| Linear solver | Solver route | Used for SOC if enabled. |
-| `dt_traj` | Solver route | Valid per interval. |
+| Active trajectory, `ProblemData`, `StageLinearization`, and `StageDirection` | Riccati solve / solver route | Active values, active linearization, and direction fields are current. |
+| Linear solver and `dir_soc` buffer | Solver route | Used for factor-reuse SOC back-solve if enabled. |
 | `mu`, `reg`, config | Solver context/config | Current algorithmic values. |
 
 ## Outputs
 
 | Output | Consumer | Meaning |
 | --- | --- | --- |
-| Accepted active trajectory | Solver route | Candidate swapped into active buffer. |
-| `LineSearchResult` | Solver route | Alpha, status, and SOC flags. |
+| Accepted active trajectory | Solver route | Value-refreshed `trial` swapped into active buffer. |
+| `LineSearchResult` | Solver route | Alpha, `swapped` flag, status, and SOC flags. |
 | Strategy history | Strategy instance | Merit/filter internal state. |
 
 ## Owned State
@@ -50,7 +49,8 @@ accepted-step refresh, SOC integration points, and barrier-update history reset.
 
 ## Internal Contracts
 
-- Candidate evaluation must refresh model packets at accepted/trial points.
+- Trial evaluation (`evaluate_trial_stage_`) runs value-only model evaluation (`evaluate_stage_values`), never Jacobians, Hessians, or implicit sensitivity LU solves.
+- Accepted steps set `LineSearchResult::swapped = true` alongside `trajectory.swap()` so the outer solver loop refreshes only `StageLinearization` on the next step.
 - Non-finite merit, filter, or derivative scalars should surface as numerical
   failure, not silent rejection loops.
 - Barrier update invalidates comparable merit/filter history when required.

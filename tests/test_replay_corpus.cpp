@@ -437,15 +437,16 @@ public:
     }
 
     LinearSolveResult solve_soc(const IterArray&, const ProbArray&, const LinArray&,
-        const IterArray& soc_rhs_traj, DirArray& dir_out, int N, double, double, InertiaStrategy,
-        const SolverConfig&) override
+        const IterArray& soc_trial_traj, double, const DirArray&, DirArray& dir_out, int N, double,
+        double, InertiaStrategy, const SolverConfig&) override
     {
         soc_called = true;
-        observed_trial_obstacle_residual = soc_rhs_traj[0].g_val(0);
+        observed_trial_obstacle_residual = soc_trial_traj[0].g_val(0);
         for (int k = 0; k <= N; ++k) {
             dir_out[k].set_zero();
         }
-        dir_out[0].dx(0) = 1.0;
+        // Full replaced IPOPT Eq. (27) step from active (x = 1.5, s = 2.25) -> (x = 1.5, s = 1.25).
+        dir_out[0].dx(0) = 0.0;
         dir_out[0].ds(0) = -1.0;
         return true;
     }

@@ -444,6 +444,7 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
 
     struct SocCorrectionDecision {
         bool accepted = false;
+        double alpha = 0.0;
         SolverStatus status = SolverStatus::UNSOLVED;
     };
 
@@ -669,9 +670,9 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
     }
 
     SocCorrectionDecision try_soc_correction(const TrajArray& active, TrajArray& trial,
-        ProblemDataType& problem, const LinArray& active_lin, LinearSolverType& linear_solver,
-        DirArray& dir_soc, int N, double mu, double reg, double theta_0, double phi_0,
-        const SolverConfig& config)
+        ProblemDataType& problem, const LinArray& active_lin, const DirArray& base_dir,
+        LinearSolverType& linear_solver, DirArray& dir_soc, int N, double mu, double reg,
+        double trial_alpha, double theta_0, double phi_0, const SolverConfig& config)
     {
         SocCorrectionDecision decision;
         if (config.enable_line_search_rollout) {
@@ -687,33 +688,20 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
                 active[k], problem[k], trial[k], problem.objective_scale, config, k == N);
         }
 
-        const LinearSolveResult soc_result = linear_solver.solve_soc(trial, problem.stages,
-            active_lin, trial, dir_soc, N, mu, reg, config.inertia_strategy, config);
+        const LinearSolveResult soc_result
+            = linear_solver.solve_soc(active, problem.stages, active_lin, trial, trial_alpha,
+                base_dir, dir_soc, N, mu, reg, config.inertia_strategy, config);
         if (!soc_result.ok) {
             return decision;
         }
 
-        const double beta_soc = fraction_to_boundary_rule<Model>(
-            trial, problem.stages, dir_soc, N, config.line_search_tau, config);
-        if (beta_soc <= 1e-8) {
+        const double alpha_soc = fraction_to_boundary_rule<Model>(
+            active, problem.stages, dir_soc, N, config.line_search_tau, config);
+        if (alpha_soc <= 1e-8) {
             return decision;
         }
 
-        for (int k = 0; k <= N; ++k) {
-            trial[k].x += beta_soc * dir_soc[k].dx;
-            if (k < N) {
-                trial[k].u += beta_soc * dir_soc[k].du;
-            } else {
-                trial[k].u.setZero();
-            }
-            trial[k].s += beta_soc * dir_soc[k].ds;
-            trial[k].lam += beta_soc * dir_soc[k].dlam;
-            trial[k].soft_s += beta_soc * dir_soc[k].dsoft_s;
-
-            const double current_dt = (k < N) ? problem.dt[static_cast<std::size_t>(k)] : 0.0;
-            Base::evaluate_trial_stage_(
-                trial[k], problem[k], problem.objective_scale, current_dt, k == N, config);
-        }
+        Base::build_trial_trajectory_(trial, active, dir_soc, problem, N, alpha_soc, config);
 
         const auto m_soc = compute_metrics(trial, problem.stages, N, mu, config);
         if (!finite_metrics(m_soc)) {
@@ -721,6 +709,7 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
             return decision;
         }
         decision.accepted = is_h_type_acceptable(m_soc.first, m_soc.second, theta_0, phi_0, config);
+        decision.alpha = alpha_soc;
         if (decision.accepted && config.print_level >= PrintLevel::DEBUG) {
             MLOG_DEBUG("SOC Accepted.");
         }
@@ -791,8 +780,8 @@ public:
             if (!accepted && config.enable_soc && !soc_attempted && ls_iter == 0
                 && alpha > config.soc_trigger_alpha && !config.enable_line_search_rollout) {
                 const SocCorrectionDecision soc_decision
-                    = try_soc_correction(active, trial, problem, active_lin, linear_solver, dir_soc,
-                        N, mu, reg, theta_0, phi_0, config);
+                    = try_soc_correction(active, trial, problem, active_lin, dir, linear_solver,
+                        dir_soc, N, mu, reg, alpha, theta_0, phi_0, config);
                 soc_attempted = true;
                 accepted = soc_decision.accepted;
                 result.soc_attempted = true;
@@ -805,6 +794,7 @@ public:
                 }
                 if (accepted) {
                     accepted_type = AcceptedStepType::HType;
+                    alpha = soc_decision.alpha;
                     break;
                 }
             }

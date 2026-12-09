@@ -27,7 +27,7 @@ soft-weight consistency, accept/reject semantics, and diagnostics.
 | ID | Requirement | Evidence status |
 | --- | --- | --- |
 | `SOC-001` | SOC is attempted only when enabled and the accepted/trial alpha meets the configured trigger. | `covered` |
-| `SOC-002` | SOC candidate constraints are evaluated at the SOC trial point. | `covered` |
+| `SOC-002` | SOC follows standard IPOPT Eq. (27): trial constraints are evaluated at the rejected trial point, and `solve_soc` solves for a full replaced step from the active iterate using `c_soc = alpha_0 * c(z_active) + c(z_trial)` and active KKT factorization reuse. | `covered` |
 | `SOC-003` | SOC trial soft weights are refreshed for the trial knot before soft semantics use them. | `covered` |
 | `SOC-004` | SOC row scaling uses the active scale policy consistently with normal candidates. | `covered` |
 | `SOC-005` | SOC accept/reject counters in `SolverInfo` reflect attempts and outcomes. | `covered` |
@@ -37,7 +37,7 @@ soft-weight consistency, accept/reject semantics, and diagnostics.
 
 | Kind | Values |
 | --- | --- |
-| Inputs | Trial trajectory, active linearization, linear solver, `mu`, `reg`, config |
+| Inputs | Active & trial trajectories, active linearization, base direction, trial alpha, linear solver, `mu`, `reg`, config |
 | Outputs | Accepted SOC candidate or rejection, SOC counters |
 
 ## Failure Semantics
@@ -53,7 +53,7 @@ soft-weight consistency, accept/reject semantics, and diagnostics.
 | Contract ID | Evidence | Status |
 | --- | --- | --- |
 | `SOC-001` | `tests/test_line_search.cpp::LineSearchTest.FilterSocSkippedInRolloutMode`, `tests/test_line_search.cpp::LineSearchTest.FilterSocDampsCorrectionToStayInterior` | `covered` |
-| `SOC-002` | `tests/test_line_search.cpp::LineSearchTest.FilterSocUsesCandidateSlackAsCorrectionBase`, `tests/test_line_search.cpp::LineSearchTest.FilterSocUsesModelSocConstraintOverride`, `tests/test_replay_corpus.cpp::ReplayCorpusTest.SocNonlinearObstaclePathAttemptsAndAcceptsCorrection` | `covered` |
+| `SOC-002` | `tests/test_line_search.cpp::LineSearchTest.FilterSocUsesActiveBaseAndTrialResidualPerIpoptEq27`, `tests/test_line_search.cpp::LineSearchTest.FilterSocResolvesMaratosCurvedBoundaryWithRealRiccatiSolver`, `tests/test_line_search.cpp::LineSearchTest.FilterSocUsesModelSocConstraintOverride`, `tests/test_riccati.cpp::RiccatiTest.SocSolveReusesActiveFactorizationWithoutRefactorizing`, `tests/test_replay_corpus.cpp::ReplayCorpusTest.SocNonlinearObstaclePathAttemptsAndAcceptsCorrection` | `covered` |
 | `SOC-003` | `tests/minimodel/test_constraints.py::test_generated_soc_refreshes_parameterized_soft_weights` | `covered` |
 | `SOC-004` | `tests/test_scaling_regressions.cpp::ScalingRegressionTest.SocConstraintRowScalingReusesCandidateScale`, `tests/minimodel/test_constraints.py::test_generated_soc_refreshes_parameterized_soft_weights` | `covered` |
 | `SOC-005` | `tests/test_bugfixes.cpp::BugfixTest.SolverInfoRecordsSocLineSearchDiagnostics`, `tests/test_status.cpp::StatusTest.SolverInfoResetsBeforeSolveEntryCallback` | `covered` |

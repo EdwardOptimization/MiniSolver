@@ -57,9 +57,9 @@ Out of scope:
 
 | State | Owner | Lifetime |
 | --- | --- | --- |
-| `KnotState::objective_scale` | `MOD-CORE-TYPES` | Stored per knot; identical across the active trajectory. |
-| `KnotState::constraint_row_scale` | `MOD-CORE-TYPES` | Per knot. |
-| `KnotState::g_unscaled` | `MOD-CORE-TYPES` | Per knot. |
+| `ProblemData::objective_scale` | `MOD-CORE-TYPES` | Single horizon-wide scalar per solver instance. |
+| `StageProblemData::constraint_row_scale` | `MOD-CORE-TYPES` | Per stage (`1` copy in `ProblemData`). |
+| `StageIterate::g_unscaled` | `MOD-CORE-TYPES` | Per stage on active/trial `StageIterate`. |
 
 ## Contract IDs
 

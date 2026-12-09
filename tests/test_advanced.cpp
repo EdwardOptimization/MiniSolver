@@ -274,10 +274,10 @@ public:
         return { true };
     }
 
-    LinearSolveResult solve_soc(const IterArray& /*barrier_traj*/, const ProbArray& /*prob_stages*/,
-        const LinArray& /*lin*/, const IterArray& /*soc_rhs_traj*/, DirArray& dir_out, int N,
-        double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/) override
+    LinearSolveResult solve_soc(const IterArray& /*active_traj*/, const ProbArray& /*prob_stages*/,
+        const LinArray& /*active_lin*/, const IterArray& /*soc_trial_traj*/, double /*soc_alpha*/,
+        const DirArray& /*base_dir*/, DirArray& dir_out, int N, double /*mu*/, double /*reg*/,
+        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/) override
     {
         solve_count++;
         for (int k = 0; k <= N; ++k) {

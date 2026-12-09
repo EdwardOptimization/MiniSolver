@@ -229,23 +229,29 @@ struct InnerDcolNorm2Model {
 
     }
 
-    // --- 2. Discrete Dynamics Linearization (A, B) ---
-    template<typename T>
-    static void eval_dynamics_linearization(
+    // --- 2. Discrete Dynamics Linearization & Combined Evaluation (f_resid, A, B) ---
+    template<typename T, bool WriteResidual>
+    static void eval_dynamics_impl(
         const StageIterate<T, NX, NU, NC>& ms_iter,
+        StageIterate<T, NX, NU, NC>* ms_out_iter,
         const StageProblemData<T, NC, NP>& ms_prob,
         IntegratorType type,
         double dt,
         StageLinearization<T, NX, NU, NC>& ms_lin)
     {
+        (void)ms_out_iter;
         (void)ms_iter;
         (void)ms_prob;
         (void)ms_lin;
         (void)dt;
+        T dummy = ms_iter.x(0);
 
         switch(type) {
             case IntegratorType::EULER_EXPLICIT:
             {
+                if constexpr (WriteResidual) {
+                    ms_out_iter->f_resid(0) = dummy;
+                }
 
                 // Clear dynamics Jacobian A; nonzero entries are assigned below.
                 ms_lin.A.setZero();
@@ -257,6 +263,9 @@ struct InnerDcolNorm2Model {
             }
             case IntegratorType::RUNGE_KUTTA_2:
             {
+                if constexpr (WriteResidual) {
+                    ms_out_iter->f_resid(0) = dummy;
+                }
 
                 // Clear dynamics Jacobian A; nonzero entries are assigned below.
                 ms_lin.A.setZero();
@@ -268,6 +277,9 @@ struct InnerDcolNorm2Model {
             }
             case IntegratorType::RUNGE_KUTTA_4:
             {
+                if constexpr (WriteResidual) {
+                    ms_out_iter->f_resid(0) = dummy;
+                }
 
                 // Clear dynamics Jacobian A; nonzero entries are assigned below.
                 ms_lin.A.setZero();
@@ -285,6 +297,28 @@ struct InnerDcolNorm2Model {
                 detail::reject_invalid_argument("DISCRETE integrator requires Next(state) dynamics");
         }
         detail::reject_invalid_argument("Unsupported integrator type");
+    }
+
+    template<typename T>
+    static void eval_dynamics_linearization(
+        const StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob,
+        IntegratorType type,
+        double dt,
+        StageLinearization<T, NX, NU, NC>& ms_lin)
+    {
+        eval_dynamics_impl<T, false>(ms_iter, nullptr, ms_prob, type, dt, ms_lin);
+    }
+
+    template<typename T>
+    static void eval_dynamics_combined(
+        StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob,
+        IntegratorType type,
+        double dt,
+        StageLinearization<T, NX, NU, NC>& ms_lin)
+    {
+        eval_dynamics_impl<T, true>(ms_iter, &ms_iter, ms_prob, type, dt, ms_lin);
     }
 
     // --- 3. Stage & Terminal Cost + Constraint Linearization (q, r, Q, R, H, C, D) ---

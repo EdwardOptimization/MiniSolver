@@ -24,16 +24,16 @@ public:
     virtual LinearSolveResult solve_with_factors(const IterArray& /*traj*/,
         const ProbArray& /*prob_stages*/, const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/,
         double /*mu*/, const SolverConfig& /*config*/,
-        const AffSlackDualArray* /*affine_slack_dual*/ = nullptr,
-        const IterArray* /*soc_rhs_traj*/ = nullptr)
+        const AffSlackDualArray* /*affine_slack_dual*/ = nullptr)
     {
         return { false };
     }
 
-    virtual LinearSolveResult solve_soc(const IterArray& /*barrier_traj*/,
-        const ProbArray& /*prob_stages*/, const LinArray& /*lin*/,
-        const IterArray& /*soc_rhs_traj*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/,
-        double /*reg*/, InertiaStrategy /*strategy*/, const SolverConfig& /*config*/)
+    virtual LinearSolveResult solve_soc(const IterArray& /*active_traj*/,
+        const ProbArray& /*prob_stages*/, const LinArray& /*active_lin*/,
+        const IterArray& /*soc_trial_traj*/, double /*soc_alpha*/, const DirArray& /*base_dir*/,
+        DirArray& /*dir_out*/, int /*N*/, double /*mu*/, double /*reg*/,
+        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/)
     {
         return { false };
     }

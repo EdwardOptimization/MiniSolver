@@ -14,8 +14,9 @@ Owner layer:
 
 ## Purpose
 
-Own fixed-capacity trajectory buffers, horizon resizing, candidate preparation,
-and active/candidate swaps.
+Own fixed-capacity double-buffered `StageIterate` storage (`active` and `trial`),
+horizon resizing, and zero-copy pointer swaps when globalization accepts a trial
+iterate.
 
 ## Inputs
 
@@ -23,39 +24,38 @@ and active/candidate swaps.
 | --- | --- | --- |
 | Initial horizon | `MiniSolver` constructor | Clamped to `[0, MAX_N]`. |
 | New horizon | `MiniSolver::resize_horizon()` | Validated by solver before resize. |
-| Active knot state | Solver route and algorithms | Source for candidate preparation. |
+| Trial iterate writes | Line search and SOC | Constructed directly in `trial()` from `active()` + scaled `StageDirection`. |
 
 ## Outputs
 
 | Output | Consumer | Meaning |
 | --- | --- | --- |
-| Active trajectory | Solver phases and public setters/getters | Current iterate. |
-| Candidate trajectory | Line search, SOC, backups | Trial iterate or scratch copy. |
-| Swapped active/candidate pointers | Solver route | Accepted candidate becomes active. |
+| Active trajectory | Solver phases and public setters/getters | Current iterate (`StageIterate` array). |
+| Trial trajectory | Line search and SOC | Trial iterate written in place during backtracking/SOC. |
+| Swapped active/trial pointers | Solver route | Accepted trial becomes active in `O(1)`. |
 
 ## Owned State
 
 | State | Lifetime | Notes |
 | --- | --- | --- |
-| `memory_A`, `memory_B` | Solver lifetime | Two fixed arrays of `MAX_N + 1` knots. |
-| `active_ptr`, `candidate_ptr` | Solver lifetime | Pointer swap only. |
+| `memory_A`, `memory_B` | Solver lifetime | Two fixed arrays of `MAX_N + 1` `StageIterate` elements. |
+| `active_ptr`, `trial_ptr` | Solver lifetime | Pointer swap only. |
 | `N` | Solver lifetime | Current valid horizon. |
 
 ## Public API Surface
 
 - `Trajectory::active()`
-- `Trajectory::candidate()`
-- `Trajectory::prepare_candidate()`
-- `Trajectory::prepare_candidate_full()`
+- `Trajectory::trial()`
 - `Trajectory::swap()`
 - `Trajectory::resize()`
+- `Trajectory::reset()`
 
 ## Internal Contracts
 
-- `prepare_candidate()` copies only `KnotState`.
-- `prepare_candidate_full()` copies full `KnotPoint`, including matrices.
+- `Trajectory` stores only `StageIterate` (`x, u, s, lam, soft_s` and value packets); problem parameters/scales and derivative matrices live in dedicated single-copy buffers (`ProblemData`, `StageLinearization`) and are never copied across `Trajectory`.
+- Line search constructs trial points directly into `trial()` from `active()` + `alpha * dir` without pre-copying the active buffer.
 - `swap()` must not allocate and must not copy buffers.
-- Newly exposed knots after grow are reinitialized in both buffers.
+- Newly exposed stages after grow are zero-initialized in both buffers.
 
 ## Hot-Path And Allocation Policy
 
@@ -68,7 +68,6 @@ and active/candidate swaps.
 | Failure | Status/reason path | Notes |
 | --- | --- | --- |
 | Invalid resize inside `Trajectory` | No-op | Public validation is owned by `MiniSolver::resize_horizon()`. |
-| Stale candidate matrices after lightweight copy | Not a failure | Callers must recompute matrices or request full copy. |
 
 ## Tests And Evidence
 

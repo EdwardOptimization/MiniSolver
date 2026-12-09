@@ -18,44 +18,45 @@ Owner layer:
 
 ## Purpose
 
-Own barrier derivative assembly, Riccati backward/forward solve, dual/slack
-direction recovery, affine/corrector support, SOC direction solve, optional
-dynamics-defect refinement, and unsupported backend reporting.
+Own barrier derivative assembly, Riccati factorization (`cpu_serial_factor_and_solve`),
+vector-only factor-reuse back-solves (`cpu_serial_solve_with_factors` for Mehrotra
+corrector and `cpu_serial_solve_soc_ipopt` for standard IPOPT Eq. 27 SOC),
+dual/slack direction recovery, optional dynamics-defect refinement, and
+unsupported backend reporting.
 
 ## Inputs
 
 | Input | Source | Assumptions |
 | --- | --- | --- |
-| Active trajectory matrices and vectors | Model evaluation and initialization | Derivatives are current for the active iterate. |
+| `StageIterate`, `StageProblemData`, and `StageLinearization` | Model evaluation and initialization | Derivatives are current for the active iterate. |
 | `mu`, `reg`, inertia strategy | Solver context/config | Positive finite algorithmic values. |
 | Soft/hard constraint metadata | Core semantics/model traits | Structural metadata is compile-time. |
-| Optional affine/SOC trajectory | Mehrotra/SOC callers | Contains consistent predictor or SOC RHS data. |
+| Optional `AffineSlackDual` or SOC `StageIterate` | Mehrotra/SOC callers | Contains `3*NC` affine predictor scalars or SOC trial values. |
 
 ## Outputs
 
 | Output | Consumer | Meaning |
 | --- | --- | --- |
-| `dx`, `du`, `ds`, `dlam`, `dsoft_s` | Line search and residual checks | Search direction. |
-| `K`, `d` | Direction refinement and rollout use | Feedback gain and feedforward term. |
-| `Q_bar`, `R_bar`, `H_bar`, `q_bar`, `r_bar` | Riccati direction solve | Barrier-modified Newton system; not a strict KKT residual. |
+| `StageDirection` (`dx, du, ds, dlam, dsoft_s`) | Line search and residual checks | Search direction. |
+| `K`, `d`, `Vxx`, `H_bar`, `sigma`, `QuuStageFactor` | Factor-reuse back-solve, refinement | Cached KKT/Riccati factorization and feedforward vector in `RiccatiWorkspace`. |
 | `LinearSolveResult` | Solver route | Success/failure and degraded-step diagnostics. |
 
 ## Owned State
 
 | State | Lifetime | Notes |
 | --- | --- | --- |
-| `RiccatiWorkspace` | Linear solver lifetime | Fixed-size scratch and factorization workspace. |
-| `RiccatiSolver::workspace` | Solver lifetime | Reused to avoid allocation. |
+| `RiccatiWorkspace` | Linear solver lifetime | Fixed-size stage workspace, `QuuStageFactor`, and factor-validity metadata. |
+| `RiccatiSolver::workspace` | Solver lifetime | Reused across predictor, corrector, and SOC without allocation. |
 
 ## Public API Surface
 
-- `LinearSolver<TrajArray>` internal polymorphic base.
+- `LinearSolver<NX, NU, NC, NP, MAX_N>` internal polymorphic base (`solve`, `solve_with_factors`, `solve_soc`, `refine_direction`).
 - `LinearSolveResult`
-- `RiccatiSolver<TrajArray, Model>`
+- `RiccatiSolver<Model, MAX_N>`
 
 ## Internal Contracts
 
-- CPU serial Riccati is the implemented backend.
+- CPU serial Riccati separates `O(N * NX^3)` matrix factorization (`solve`) from `O(N * NX^2)` vector-only back-solves (`solve_with_factors` for Mehrotra corrector and `solve_soc` for standard IPOPT Eq. 27 second-order correction), reusing cached active factors when valid for horizon `N`.
 - GPU backends must fail explicitly until implemented.
 - Barrier derivative formulas must use shared constraint semantics.
 - Linear-solve failure must return a structured result, not partially hidden

@@ -24,7 +24,7 @@ soft-constraint algebra helpers.
 | Input | Source | Assumptions |
 | --- | --- | --- |
 | Model static metadata | Handwritten model or generated MiniModel header | Structural flags are compile-time. |
-| `KnotPoint` weights/slacks/duals | Model evaluation and initialization | Runtime values may vary per knot. |
+| `StageProblemData` weights and `StageIterate` slacks/duals | Model evaluation and initialization | Runtime values may vary per stage. |
 | `SolverConfig` | Solver route | Floors and activation policy come from config. |
 
 ## Outputs

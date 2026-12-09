@@ -302,3 +302,220 @@ TEST(RiccatiTest, SolveWithFactorsMatchesFullRefactorizationSmallAndLargeControl
     verify_factor_reuse_matches_full_solve<MultiControlFactorReuseModel<4>, 4>(
         InertiaStrategy::SATURATION, 1e-4);
 }
+
+namespace {
+struct CountingFusedSocModel {
+    static constexpr int NX = 2;
+    static constexpr int NU = 2;
+    static constexpr int NC = 3;
+    static constexpr int NP = 0;
+
+    static constexpr std::array<const char*, NX> state_names = { "x0", "x1" };
+    static constexpr std::array<const char*, NU> control_names = { "u0", "u1" };
+    static constexpr std::array<const char*, NP> param_names = {};
+    static constexpr std::array<bool, NC> constraint_has_l1 = { false, true, false };
+    static constexpr std::array<bool, NC> constraint_has_l2 = { false, false, true };
+    static constexpr bool any_l1_constraints = true;
+    static constexpr bool any_l2_constraints = true;
+    static constexpr IntegratorType generated_integrator = IntegratorType::EULER_EXPLICIT;
+
+    inline static int fused_calls = 0;
+
+    template <typename T>
+    static void compute_fused_riccati_step(const MSMat<T, NX, NX>& Vxx, const MSVec<T, NX>& Vx,
+        const StageLinearization<T, NX, NU, NC>& lin, StageRiccatiWorkspace<T, NX, NU, NC>& ric)
+    {
+        ++fused_calls;
+        ric.Q_bar += lin.A.transpose() * Vxx * lin.A;
+        ric.R_bar += lin.B.transpose() * Vxx * lin.B;
+        ric.H_bar += lin.B.transpose() * Vxx * lin.A;
+        ric.q_bar += lin.A.transpose() * Vx;
+        ric.r_bar += lin.B.transpose() * Vx;
+    }
+};
+} // namespace
+
+TEST(RiccatiTest, SocSolveReusesActiveFactorizationWithoutRefactorizing)
+{
+    constexpr int N = 3;
+    using SolverType = RiccatiSolver<CountingFusedSocModel, N>;
+    typename SolverType::IterArray active_traj;
+    typename SolverType::IterArray trial_traj;
+    typename SolverType::ProbArray prob;
+    typename SolverType::LinArray lin;
+    typename SolverType::DirArray dir_main;
+    typename SolverType::DirArray dir_soc;
+
+    for (int k = 0; k <= N; ++k) {
+        active_traj[k].set_zero();
+        trial_traj[k].set_zero();
+        prob[k].set_zero();
+        lin[k].set_zero();
+
+        active_traj[k].x(0) = 0.2 * k;
+        active_traj[k].x(1) = -0.1 * k;
+        active_traj[k].f_resid(0) = active_traj[k].x(0) + 0.015 * (k + 1);
+        active_traj[k].f_resid(1) = active_traj[k].x(1) - 0.01 * (k + 1);
+        trial_traj[k].x(0) = 0.25 * k + 0.05;
+        trial_traj[k].x(1) = -0.12 * k + 0.02;
+        trial_traj[k].f_resid(0) = trial_traj[k].x(0) + 0.04;
+        trial_traj[k].f_resid(1) = trial_traj[k].x(1) - 0.03;
+
+        lin[k].A.setIdentity();
+        lin[k].A(0, 1) = 0.1;
+        lin[k].B.setIdentity();
+        lin[k].Q.setIdentity();
+        lin[k].R.setIdentity();
+        lin[k].q(0) = 0.2;
+        lin[k].q(1) = -0.1;
+        if (k < N) {
+            lin[k].r(0) = 0.05;
+            lin[k].r(1) = -0.08;
+        }
+
+        // Row 0: hard; Row 1: pure L1; Row 2: pure L2
+        active_traj[k].s(0) = 0.8;
+        active_traj[k].lam(0) = 0.4;
+        active_traj[k].g_val(0) = -0.65;
+        trial_traj[k].s(0) = 0.55;
+        trial_traj[k].lam(0) = 0.65;
+        trial_traj[k].g_val(0) = -0.40;
+        lin[k].C(0, 0) = 1.0;
+        lin[k].D(0, 0) = 0.2;
+
+        prob[k].l1_weight(1) = 6.0;
+        active_traj[k].s(1) = 0.7;
+        active_traj[k].soft_s(1) = 0.5;
+        active_traj[k].lam(1) = 1.2;
+        active_traj[k].g_val(1) = -0.12;
+        trial_traj[k].s(1) = 0.45;
+        trial_traj[k].soft_s(1) = 0.35;
+        trial_traj[k].lam(1) = 1.6;
+        trial_traj[k].g_val(1) = 0.05;
+        lin[k].C(1, 1) = -0.8;
+        lin[k].D(1, 1) = 0.3;
+
+        prob[k].l2_weight(2) = 20.0;
+        active_traj[k].s(2) = 0.9;
+        active_traj[k].lam(2) = 0.5;
+        active_traj[k].g_val(2) = -0.70;
+        trial_traj[k].s(2) = 0.6;
+        trial_traj[k].lam(2) = 0.75;
+        trial_traj[k].g_val(2) = -0.25;
+        lin[k].C(2, 0) = 0.4;
+        lin[k].C(2, 1) = 0.6;
+    }
+
+    SolverConfig config;
+    config.integrator = IntegratorType::EULER_EXPLICIT;
+    config.enable_defect_correction = true;
+
+    CountingFusedSocModel::fused_calls = 0;
+    SolverType solver;
+    const double mu = 0.05;
+    const double reg = 0.0; // zero reg to verify exact unregularized IPOPT Eq. (27) KKT equations
+    const double soc_alpha = 0.65;
+
+    const LinearSolveResult main_res = solver.solve(
+        active_traj, prob, lin, dir_main, N, mu, reg, InertiaStrategy::REGULARIZATION, config);
+    ASSERT_TRUE(main_res.ok);
+    EXPECT_EQ(CountingFusedSocModel::fused_calls, N);
+
+    const LinearSolveResult soc_res = solver.solve_soc(active_traj, prob, lin, trial_traj,
+        soc_alpha, dir_main, dir_soc, N, mu, reg, InertiaStrategy::REGULARIZATION, config);
+    ASSERT_TRUE(soc_res.ok);
+    EXPECT_EQ(CountingFusedSocModel::fused_calls, N)
+        << "solve_soc must reuse the active Riccati factorization without re-running backward "
+           "matrix products";
+
+    // 1. Verify exact IPOPT Eq. (27) KKT satisfaction for arbitrary soc_alpha in (0, 1]
+    std::array<MSVec<double, 2>, N + 1> nu;
+    nu[N] = lin[N].q + lin[N].Q * dir_soc[N].dx
+        + lin[N].C.transpose() * (active_traj[N].lam + dir_soc[N].dlam);
+    for (int k = N - 1; k >= 0; --k) {
+        const MSVec<double, 2> stat_u = lin[k].r + lin[k].H * dir_soc[k].dx
+            + lin[k].R * dir_soc[k].du
+            + lin[k].D.transpose() * (active_traj[k].lam + dir_soc[k].dlam)
+            + lin[k].B.transpose() * nu[k + 1];
+        EXPECT_NEAR(stat_u(0), 0.0, 1e-11);
+        EXPECT_NEAR(stat_u(1), 0.0, 1e-11);
+
+        nu[k] = lin[k].q + lin[k].Q * dir_soc[k].dx + lin[k].H.transpose() * dir_soc[k].du
+            + lin[k].C.transpose() * (active_traj[k].lam + dir_soc[k].dlam)
+            + lin[k].A.transpose() * nu[k + 1];
+    }
+
+    for (int k = 0; k <= N; ++k) {
+        const MSVec<double, 3> cstep = lin[k].C * dir_soc[k].dx + lin[k].D * dir_soc[k].du;
+        // Hard row IPOPT Eq. (27): C dx + D du + ds == -(alpha * r_active + r_trial)
+        const double r_hard_soc = soc_alpha * (active_traj[k].g_val(0) + active_traj[k].s(0))
+            + (trial_traj[k].g_val(0) + trial_traj[k].s(0));
+        EXPECT_NEAR(cstep(0) + dir_soc[k].ds(0) + r_hard_soc, 0.0, 1e-11);
+
+        // L1 row IPOPT Eq. (27): C dx + D du + ds - dsoft_s == -(alpha * r_active + r_trial)
+        const double r_l1_soc
+            = soc_alpha * (active_traj[k].g_val(1) + active_traj[k].s(1) - active_traj[k].soft_s(1))
+            + (trial_traj[k].g_val(1) + trial_traj[k].s(1) - trial_traj[k].soft_s(1));
+        EXPECT_NEAR(cstep(1) + dir_soc[k].ds(1) - dir_soc[k].dsoft_s(1) + r_l1_soc, 0.0, 1e-11);
+
+        // L2 row IPOPT Eq. (27): C dx + D du + ds - dlam / w == -(alpha * r_active + r_trial)
+        const double w2 = prob[k].l2_weight(2);
+        const double r_l2_soc = soc_alpha
+                * (active_traj[k].g_val(2) + active_traj[k].s(2) - active_traj[k].lam(2) / w2)
+            + (trial_traj[k].g_val(2) + trial_traj[k].s(2) - trial_traj[k].lam(2) / w2);
+        EXPECT_NEAR(cstep(2) + dir_soc[k].ds(2) - dir_soc[k].dlam(2) / w2 + r_l2_soc, 0.0, 1e-11);
+
+        // Exact active complementarity preservation across all 3 row types
+        for (int i = 0; i < 3; ++i) {
+            const double comp_lhs = active_traj[k].s(i) * dir_soc[k].dlam(i)
+                + active_traj[k].lam(i) * dir_soc[k].ds(i);
+            const double comp_rhs = -(active_traj[k].s(i) * active_traj[k].lam(i) - mu);
+            EXPECT_NEAR(comp_lhs, comp_rhs, 1e-11);
+        }
+
+        if (k < N) {
+            const MSVec<double, 2> defect_soc
+                = (active_traj[k].f_resid - active_traj[k + 1].x) * soc_alpha
+                + (trial_traj[k].f_resid - trial_traj[k + 1].x);
+            const MSVec<double, 2> dyn_res = lin[k].A * dir_soc[k].dx + lin[k].B * dir_soc[k].du
+                + defect_soc - dir_soc[k + 1].dx;
+            EXPECT_NEAR(dyn_res(0), 0.0, 1e-11);
+            EXPECT_NEAR(dyn_res(1), 0.0, 1e-11);
+        }
+    }
+
+    // 2. Verify exact zero-perturbation (dir_soc == dir_main) on affine dynamics & constraints for
+    // alpha < 1
+    const double affine_alpha = 0.4;
+    for (int k = 0; k <= N; ++k) {
+        trial_traj[k].x = active_traj[k].x + dir_main[k].dx * affine_alpha;
+        if (k < N) {
+            trial_traj[k].u = active_traj[k].u + dir_main[k].du * affine_alpha;
+            trial_traj[k].f_resid = active_traj[k].f_resid
+                + (lin[k].A * dir_main[k].dx + lin[k].B * dir_main[k].du) * affine_alpha;
+        } else {
+            trial_traj[k].u.setZero();
+            trial_traj[k].f_resid.setZero();
+        }
+        trial_traj[k].s = active_traj[k].s + dir_main[k].ds * affine_alpha;
+        trial_traj[k].lam = active_traj[k].lam + dir_main[k].dlam * affine_alpha;
+        trial_traj[k].soft_s = active_traj[k].soft_s + dir_main[k].dsoft_s * affine_alpha;
+        trial_traj[k].g_val = active_traj[k].g_val
+            + (lin[k].C * dir_main[k].dx + lin[k].D * dir_main[k].du) * affine_alpha;
+    }
+
+    ASSERT_TRUE(solver
+                    .solve_soc(active_traj, prob, lin, trial_traj, affine_alpha, dir_main, dir_soc,
+                        N, mu, reg, InertiaStrategy::REGULARIZATION, config)
+                    .ok);
+    EXPECT_EQ(CountingFusedSocModel::fused_calls, N);
+    for (int k = 0; k <= N; ++k) {
+        EXPECT_LT(MatOps::norm_inf(dir_soc[k].dx - dir_main[k].dx), 1e-13);
+        if (k < N) {
+            EXPECT_LT(MatOps::norm_inf(dir_soc[k].du - dir_main[k].du), 1e-13);
+        }
+        EXPECT_LT(MatOps::norm_inf(dir_soc[k].ds - dir_main[k].ds), 1e-13);
+        EXPECT_LT(MatOps::norm_inf(dir_soc[k].dlam - dir_main[k].dlam), 1e-13);
+        EXPECT_LT(MatOps::norm_inf(dir_soc[k].dsoft_s - dir_main[k].dsoft_s), 1e-13);
+    }
+}

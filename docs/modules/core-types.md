@@ -34,8 +34,10 @@ per-knot state/matrix storage, phase result structs, and build-plan state.
 | --- | --- | --- |
 | `SolverStatus`, `TerminationReason`, `ApiStatus` | Public API, tests, logs | Stable result vocabulary. |
 | `SolverInfo` | User diagnostics and tests | Final public solve summary. |
-| `KnotState` | Trajectory double buffering | Scalar/vector state copied across candidates. |
-| `KnotMatrices` | Model evaluation and Riccati | Large derivative/work matrices recomputed per iteration. |
+| `ProblemData` / `StageProblemData` | Model evaluation, scaling, soft semantics | Single-copy parameters, time steps, soft weights, and scaling factors. |
+| `StageIterate` | Trajectory double buffering | Active/trial decision variables (`x, u, s, lam, soft_s`) and value packets (`f_resid, cost, g_val, g_true, g_unscaled`). |
+| `StageLinearization` | Model evaluation, Riccati, KKT residual | Single-copy outer-iteration derivatives (`A, B, C, D, Q, R, H, q, r`). |
+| `StageDirection` / `AffineSlackDual` / `StageRiccatiWorkspace` | Riccati, Mehrotra, SOC, line search | Fixed-size direction and factorization buffers. |
 | `SolverContext` phase structs | Solver route | Internal phase state and result payloads. |
 | `SolverPlanInfo` | Solver component rebuild | Resolved config/build choices. |
 
@@ -43,8 +45,10 @@ per-knot state/matrix storage, phase result structs, and build-plan state.
 
 | State | Lifetime | Notes |
 | --- | --- | --- |
-| `KnotState` | Per knot, active/candidate trajectory | Double-buffered. |
-| `KnotMatrices` | Per knot | Not copied by lightweight candidate preparation. |
+| `ProblemData` | Per solver instance (`1` copy) | Shared read-only across active and trial iterates during globalization. |
+| `StageIterate` | Per stage, active/trial trajectory (`2` copies) | Swapped via pointer flip on accepted steps; no full-matrix copies. |
+| `StageLinearization` | Per stage (`1` copy) | Evaluated once per outer iterate; never allocated or copied in line search. |
+| `StageDirection` / `AffineSlackDual` | Per stage (`dir_main_`, `dir_soc_`, `aff_slack_dual_`) | Fixed-size primary/SOC directions and `3*NC` Mehrotra affine scalars. |
 | `SolverContext` | Per solver instance | Algorithmic, residual, direction, globalization, termination, and info state. |
 | `SolverBuildState` | Per solver instance | Tracks dirty build state and resolved plan. |
 
@@ -52,14 +56,13 @@ per-knot state/matrix storage, phase result structs, and build-plan state.
 
 - Status enums and string conversion helpers.
 - `SolverInfo`
-- `KnotPoint`
+- `ProblemData`, `StageProblemData`, `StageIterate`, `StageLinearization`, `StageDirection`, `AffineSlackDual`, `StageRiccatiWorkspace`
 - `LineSearchResult`
 
 ## Internal Contracts
 
-- `KnotState` participates in candidate copies and swaps.
-- `KnotMatrices` are recomputed and should not be required to survive
-  lightweight candidate swaps.
+- `StageIterate` holds only iterate variables and value-level residuals/costs so trial steps never copy or zero derivative matrices.
+- `StageLinearization` is written only at outer active iterates and reused across Mehrotra predictor, corrector, and SOC back-solves.
 - Phase diagnostics should travel through fixed-size result/state structs, not
   mutable side channels.
 
@@ -93,5 +96,3 @@ per-knot state/matrix storage, phase result structs, and build-plan state.
   [`../contracts/solve-loop-contract.md`](../contracts/solve-loop-contract.md),
   and
   [`../contracts/memory-allocation-contract.md`](../contracts/memory-allocation-contract.md).
-  Add a dedicated double-buffer contract only if future changes alter
-  `KnotState`/`KnotMatrices` copy ownership.
