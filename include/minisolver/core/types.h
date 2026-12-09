@@ -236,13 +236,15 @@ struct SolverInfo {
 struct LineSearchResult {
     double alpha = 0.0;
     SolverStatus status = SolverStatus::UNSOLVED;
+    bool swapped = false;
     bool soc_attempted = false;
     bool soc_accepted = false;
     bool soc_rejected = false;
 
     constexpr LineSearchResult() = default;
-    constexpr explicit LineSearchResult(double alpha_value)
+    constexpr explicit LineSearchResult(double alpha_value, bool did_swap = false)
         : alpha(alpha_value)
+        , swapped(did_swap)
     {
     }
 };

@@ -2197,3 +2197,217 @@ TEST(LineSearchTest, NoLineSearchRolloutProducesConsistentStates)
     double x1_expected = after[0].x(0) + after[0].u(0) * problem.dt[0];
     EXPECT_NEAR(after[1].x(0), x1_expected, 1e-12);
 }
+
+namespace {
+struct EvaluationCounterModel {
+    static constexpr int NX = 1;
+    static constexpr int NU = 1;
+    static constexpr int NC = 1;
+    static constexpr int NP = 0;
+
+    static constexpr std::array<const char*, 1> state_names = { "x" };
+    static constexpr std::array<const char*, 1> control_names = { "u" };
+    static constexpr std::array<const char*, 0> param_names = {};
+    static constexpr std::array<bool, 1> constraint_has_l1 = { false };
+    static constexpr std::array<bool, 1> constraint_has_l2 = { false };
+    static constexpr bool any_l1_constraints = false;
+    static constexpr bool any_l2_constraints = false;
+
+    inline static int integrate_calls = 0;
+    inline static int stage_value_calls = 0;
+    inline static int terminal_value_calls = 0;
+    inline static int dyn_lin_calls = 0;
+    inline static int stage_lin_calls = 0;
+    inline static int terminal_lin_calls = 0;
+
+    static void reset_counts()
+    {
+        integrate_calls = 0;
+        stage_value_calls = 0;
+        terminal_value_calls = 0;
+        dyn_lin_calls = 0;
+        stage_lin_calls = 0;
+        terminal_lin_calls = 0;
+    }
+
+    template <typename T>
+    static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u, const MSVec<T, NP>&,
+        double dt, IntegratorType)
+    {
+        ++integrate_calls;
+        MSVec<T, NX> xn;
+        xn(0) = x(0) + dt * u(0);
+        return xn;
+    }
+
+    template <typename T>
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
+    {
+        ++stage_value_calls;
+        iter.cost_unscaled = 0.5 * (iter.x(0) * iter.x(0) + iter.u(0) * iter.u(0));
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.u(0) - 2.0;
+        iter.g_true(0) = iter.g_unscaled(0);
+        iter.g_val(0) = iter.g_unscaled(0);
+    }
+
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
+    {
+        ++terminal_value_calls;
+        iter.cost_unscaled = 0.5 * iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - 5.0;
+        iter.g_true(0) = iter.g_unscaled(0);
+        iter.g_val(0) = iter.g_unscaled(0);
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        ++dyn_lin_calls;
+        lin.A(0, 0) = 1.0;
+        lin.B(0, 0) = dt;
+    }
+
+    template <typename T, int Mode = 1>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        ++stage_lin_calls;
+        lin.q(0) = iter.x(0);
+        lin.r(0) = iter.u(0);
+        lin.Q(0, 0) = 1.0;
+        lin.R(0, 0) = 1.0;
+        lin.H(0, 0) = 0.0;
+        lin.C(0, 0) = 0.0;
+        lin.D(0, 0) = 1.0;
+    }
+
+    template <typename T, int Mode = 1>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        ++terminal_lin_calls;
+        lin.q(0) = iter.x(0);
+        lin.r(0) = 0.0;
+        lin.Q(0, 0) = 1.0;
+        lin.R(0, 0) = 0.0;
+        lin.H(0, 0) = 0.0;
+        lin.C(0, 0) = 1.0;
+        lin.D(0, 0) = 0.0;
+    }
+};
+} // namespace
+
+TEST(LineSearchTest, BacktrackingEvaluatesValuesOnlyWithZeroDerivativeCalls)
+{
+    constexpr int N = 3;
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.line_search_type = LineSearchType::MERIT;
+    config.line_search_max_iters = 5;
+
+    using Strategy = MeritLineSearch<EvaluationCounterModel, N>;
+    Strategy ls;
+    RiccatiSolver<EvaluationCounterModel, N> linear_solver;
+    Trajectory<StageIterate<double, 1, 1, 1>, N> trajectory(N);
+    ProblemData<double, 1, 0, N> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
+
+    auto& active = trajectory.active();
+    for (int k = 0; k <= N; ++k) {
+        active[k].set_zero();
+        active[k].x(0) = 1.0;
+        active[k].u(0) = 0.0;
+        active[k].s(0) = 2.0;
+        active[k].lam(0) = 0.1;
+        dir[k].set_zero();
+        // Uphill step to force all 5 backtracking trials to evaluate and reject.
+        dir[k].dx(0) = 10.0;
+        dir[k].du(0) = (k < N) ? 10.0 : 0.0;
+        const double current_dt = (k < N) ? problem.dt[static_cast<std::size_t>(k)] : 0.0;
+        detail::evaluate_model_stage<EvaluationCounterModel>(
+            active[k], problem[k], config, current_dt, active_lin[k], k == N);
+    }
+
+    EvaluationCounterModel::reset_counts();
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
+    EXPECT_FALSE(result.swapped);
+    EXPECT_EQ(EvaluationCounterModel::stage_value_calls, config.line_search_max_iters * N);
+    EXPECT_EQ(EvaluationCounterModel::terminal_value_calls, config.line_search_max_iters);
+    EXPECT_EQ(EvaluationCounterModel::dyn_lin_calls, 0);
+    EXPECT_EQ(EvaluationCounterModel::stage_lin_calls, 0);
+    EXPECT_EQ(EvaluationCounterModel::terminal_lin_calls, 0);
+}
+
+TEST(LineSearchTest, SolveLoopEvaluatesSingleLinearizationPerOuterIteration)
+{
+    constexpr int N = 4;
+    {
+        SolverConfig strict_cfg;
+        strict_cfg.print_level = PrintLevel::NONE;
+        strict_cfg.termination_profile = TerminationProfile::STRICT_KKT;
+        strict_cfg.tol_mu = 1e-2;
+        strict_cfg.mu_final = 1e-3;
+        strict_cfg.barrier_strategy = BarrierStrategy::MEHROTRA;
+        strict_cfg.line_search_type = LineSearchType::FILTER;
+        strict_cfg.max_iters = 20;
+
+        MiniSolver<EvaluationCounterModel, N> solver(N, Backend::CPU_SERIAL, strict_cfg);
+        solver.set_dt(0.1);
+        solver.set_initial_state("x", 1.5);
+
+        EvaluationCounterModel::reset_counts();
+        const SolverStatus status = solver.solve();
+        ASSERT_EQ(status, SolverStatus::OPTIMAL);
+
+        const int iters = solver.get_info().iterations;
+        ASSERT_GT(iters, 1);
+        const int distinct_iterates
+            = (solver.get_info().termination_reason == TerminationReason::CONVERGED) ? iters
+                                                                                     : (iters + 1);
+        EXPECT_EQ(solver.get_info().termination_reason, TerminationReason::CONVERGED);
+        // Each distinct iterate is evaluated once for values and once for linearization
+        // (zero redundant presolve/outer/postsolve re-evaluations).
+        EXPECT_EQ(EvaluationCounterModel::dyn_lin_calls, distinct_iterates * N);
+        EXPECT_EQ(EvaluationCounterModel::stage_lin_calls, distinct_iterates * N);
+        EXPECT_EQ(EvaluationCounterModel::terminal_lin_calls, distinct_iterates);
+        EXPECT_EQ(EvaluationCounterModel::stage_value_calls, distinct_iterates * N);
+        EXPECT_EQ(EvaluationCounterModel::terminal_value_calls, distinct_iterates);
+    }
+
+    {
+        SolverConfig acceptable_cfg;
+        acceptable_cfg.print_level = PrintLevel::NONE;
+        acceptable_cfg.termination_profile = TerminationProfile::ACCEPTABLE_NMPC;
+        acceptable_cfg.barrier_strategy = BarrierStrategy::MEHROTRA;
+        acceptable_cfg.line_search_type = LineSearchType::FILTER;
+        acceptable_cfg.max_iters = 20;
+
+        MiniSolver<EvaluationCounterModel, N> solver(N, Backend::CPU_SERIAL, acceptable_cfg);
+        solver.set_dt(0.1);
+        solver.set_initial_state("x", 1.5);
+
+        EvaluationCounterModel::reset_counts();
+        const SolverStatus status = solver.solve();
+        ASSERT_TRUE(status == SolverStatus::OPTIMAL || status == SolverStatus::FEASIBLE);
+
+        const int iters = solver.get_info().iterations;
+        ASSERT_GE(iters, 1);
+        // ACCEPTABLE_NMPC exits after accepting step `iters` (visiting `iters + 1` distinct
+        // iterates x_0 .. x_iters), evaluating each iterate's values and linearization once.
+        EXPECT_EQ(EvaluationCounterModel::dyn_lin_calls, (iters + 1) * N);
+        EXPECT_EQ(EvaluationCounterModel::stage_lin_calls, (iters + 1) * N);
+        EXPECT_EQ(EvaluationCounterModel::terminal_lin_calls, iters + 1);
+        EXPECT_EQ(EvaluationCounterModel::stage_value_calls, (iters + 1) * N);
+        EXPECT_EQ(EvaluationCounterModel::terminal_value_calls, iters + 1);
+    }
+}

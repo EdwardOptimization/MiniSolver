@@ -671,6 +671,8 @@ public:
 
         detail::evaluate_trajectory_and_refresh_scaling<Model>(
             traj, solver.problem_, solver.linearization_, snapshot.N, solver.config, true);
+        solver.active_values_fresh_ = true;
+        solver.active_linearization_fresh_ = true;
 
         return result(SnapshotStatus::OK);
     }

@@ -167,6 +167,7 @@ public:
         }
 
         context_.reset_algorithmic(config.mu_init, config.reg_init);
+        invalidate_active_model_cache_();
         if (line_search) {
             line_search->reset();
         }
@@ -241,6 +242,7 @@ public:
                 dir_soc_[static_cast<std::size_t>(k)].set_zero();
             }
         }
+        invalidate_active_model_cache_();
         return ApiStatus::OK;
     }
 
@@ -272,6 +274,7 @@ public:
             alpha_log_.reserve(static_cast<size_t>(config.max_iters));
         }
         build_state_.dirty = true;
+        invalidate_active_model_cache_();
         return ApiStatus::OK;
     }
 
@@ -320,6 +323,7 @@ public:
         for (int i = 0; i < NX; ++i) {
             iter0.x(i) = x0[static_cast<std::size_t>(i)];
         }
+        invalidate_active_model_cache_();
         return ApiStatus::OK;
     }
 
@@ -331,6 +335,7 @@ public:
         int idx = get_state_idx(name);
         if (idx != -1) {
             trajectory[0].x(idx) = value;
+            invalidate_active_model_cache_();
             return ApiStatus::OK;
         } else {
             MLOG_WARN("Unknown state " << name);
@@ -351,6 +356,7 @@ public:
             return ApiStatus::NonFiniteValue;
         }
         problem_[stage].p(idx) = value;
+        invalidate_active_model_cache_();
         return ApiStatus::OK;
     }
 
@@ -376,6 +382,7 @@ public:
         for (int k = 0; k <= N; ++k) {
             problem_[k].p(idx) = value;
         }
+        invalidate_active_model_cache_();
         return ApiStatus::OK;
     }
 
@@ -445,6 +452,7 @@ public:
             return ApiStatus::NonFiniteValue;
         }
         trajectory[stage].x(idx) = value;
+        invalidate_active_model_cache_();
         return ApiStatus::OK;
     }
 
@@ -474,6 +482,7 @@ public:
         for (int k = 0; k < count; ++k) {
             trajectory[k].x(idx) = values[static_cast<std::size_t>(k)];
         }
+        invalidate_active_model_cache_();
         return ApiStatus::OK;
     }
 
@@ -540,6 +549,7 @@ public:
             return ApiStatus::NonFiniteValue;
         }
         trajectory[stage].u(idx) = value;
+        invalidate_active_model_cache_();
         return ApiStatus::OK;
     }
 
@@ -569,6 +579,7 @@ public:
         for (int k = 0; k < count; ++k) {
             trajectory[k].u(idx) = values[static_cast<std::size_t>(k)];
         }
+        invalidate_active_model_cache_();
         return ApiStatus::OK;
     }
 
@@ -759,6 +770,7 @@ public:
         for (int i = count; i < MAX_N; ++i) {
             problem_.dt[static_cast<std::size_t>(i)] = fill_val;
         }
+        invalidate_active_model_cache_();
         return ApiStatus::OK;
     }
 
@@ -768,6 +780,7 @@ public:
             return ApiStatus::NonFiniteValue;
         }
         problem_.dt.fill(dt);
+        invalidate_active_model_cache_();
         return ApiStatus::OK;
     }
 
@@ -779,6 +792,7 @@ public:
             traj[k + 1].x = detail::dispatch_integrate<Model>(traj[k].x, traj[k].u, problem_[k].p,
                 current_dt, config.integrator, config.newton_config);
         }
+        invalidate_active_model_cache_();
     }
 
 private:
@@ -802,6 +816,7 @@ private:
             alpha_log_.reserve(static_cast<size_t>(config.max_iters));
         }
         build_state_.dirty = true;
+        invalidate_active_model_cache_();
         return ApiStatus::OK;
     }
 
@@ -1049,10 +1064,44 @@ private:
         return summary;
     }
 
-    StepResidualSummary evaluate_step_model_(TrajArray& traj)
+    void invalidate_active_model_cache_()
     {
+        active_values_fresh_ = false;
+        active_linearization_fresh_ = false;
+    }
+
+    void refresh_active_model_for_current_iterate_(TrajArray& traj)
+    {
+        const bool is_active = (&traj == &trajectory.active());
+        if (is_active && active_values_fresh_ && active_linearization_fresh_) {
+            return;
+        }
+        if (is_active && active_values_fresh_) {
+            if (!detail::objective_scaling_active(config)) {
+                problem_.objective_scale = 1.0;
+            }
+            for (int k = 0; k <= N; ++k) {
+                const double current_dt = (k < N) ? problem_.dt[static_cast<std::size_t>(k)] : 0.0;
+                detail::evaluate_stage_linearization<Model>(traj[k], problem_[k],
+                    problem_.objective_scale, config, current_dt, linearization_[k], k == N);
+                detail::refresh_soft_constraint_weights<Model>(
+                    problem_[k], problem_.objective_scale, config);
+            }
+            active_linearization_fresh_ = true;
+            return;
+        }
+
         detail::evaluate_trajectory_and_refresh_scaling<Model>(
             traj, problem_, linearization_, N, config, false);
+        if (is_active) {
+            active_values_fresh_ = true;
+            active_linearization_fresh_ = true;
+        }
+    }
+
+    StepResidualSummary evaluate_step_model_(TrajArray& traj)
+    {
+        refresh_active_model_for_current_iterate_(traj);
         return summarize_step_residuals_(traj);
     }
 
@@ -1310,6 +1359,10 @@ private:
         const LineSearchResult line_search_result
             = line_search->search(trajectory, problem_, linearization_, dir_main_, *linear_solver,
                 dir_soc_, context_.solve.mu, context_.solve.reg, config);
+        if (line_search_result.swapped) {
+            active_values_fresh_ = true;
+            active_linearization_fresh_ = false;
+        }
         record_line_search_diagnostics_(line_search_result);
         result.alpha = line_search_result.alpha;
         alpha_log_.push_back(result.alpha);
@@ -1648,6 +1701,8 @@ private:
         auto refresh_trajectory_model = [this, &traj]() {
             detail::evaluate_trajectory_and_refresh_scaling<Model>(
                 traj, problem_, linearization_, N, config, false);
+            active_values_fresh_ = true;
+            active_linearization_fresh_ = true;
         };
 
         refresh_trajectory_model();
@@ -1655,6 +1710,7 @@ private:
 
         for (int r_iter = 0; r_iter < config.max_restoration_iters; ++r_iter) {
             refresh_trajectory_model();
+            active_linearization_fresh_ = false;
 
             for (int k = 0; k <= N; ++k) {
                 linearization_[k].Q.setIdentity();
@@ -1885,9 +1941,11 @@ private:
             return ApiStatus::OK;
         }
 
+        invalidate_active_model_cache_();
         begin_callback_invocation_();
         const ApiStatus status = model_update_callback_(*this, model_update_callback_user_);
         end_callback_invocation_();
+        invalidate_active_model_cache_();
         if (status != ApiStatus::OK) {
             return status;
         }
@@ -2196,6 +2254,8 @@ private:
         auto& traj = trajectory.active();
         detail::evaluate_trajectory_and_refresh_scaling<Model>(
             traj, problem_, linearization_, N, config, true);
+        active_values_fresh_ = true;
+        active_linearization_fresh_ = true;
         rescale_primal_dual_for_new_scaling_(previous_objective_scale, previous_row_scales);
         scaling_transition_pending_ = false;
     }
@@ -2216,6 +2276,7 @@ private:
 
     void presolve()
     {
+        invalidate_active_model_cache_();
         const bool model_is_current = detail::objective_scaling_active(config)
             || detail::constraint_row_scaling_active(config) || scaling_transition_pending_;
         if (model_is_current) {
@@ -2245,8 +2306,7 @@ private:
         const double mu_eval = residuals.barrier_mu;
         residuals.max_dual_inf = std::numeric_limits<double>::infinity();
 
-        detail::evaluate_trajectory_and_refresh_scaling<Model>(
-            traj, problem_, linearization_, N, config, false);
+        refresh_active_model_for_current_iterate_(traj);
 
         if (!MatOps::is_finite_scalar(problem_.objective_scale)) {
             residuals.residuals_ok = false;
@@ -2644,6 +2704,8 @@ private:
     bool callback_active_ = false;
     bool callback_contract_violated_ = false;
     bool scaling_transition_pending_ = false;
+    bool active_values_fresh_ = false;
+    bool active_linearization_fresh_ = false;
 
     SolverContext context_;
 

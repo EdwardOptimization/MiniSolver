@@ -64,19 +64,31 @@ template <typename Model, int MAX_N> struct SolverInternalAccess {
         return s.has_valid_primal_dual_guess(t);
     }
 
-    static typename Solver::TrajArray& get_trajectory(Solver& s) { return s.trajectory.active(); }
+    static typename Solver::TrajArray& get_trajectory(Solver& s)
+    {
+        s.invalidate_active_model_cache_();
+        return s.trajectory.active();
+    }
     static const typename Solver::TrajArray& get_trajectory(const Solver& s)
     {
         return s.trajectory.active();
     }
 
-    static typename Solver::ProblemDataType& get_problem(Solver& s) { return s.problem_; }
+    static typename Solver::ProblemDataType& get_problem(Solver& s)
+    {
+        s.invalidate_active_model_cache_();
+        return s.problem_;
+    }
     static const typename Solver::ProblemDataType& get_problem(const Solver& s)
     {
         return s.problem_;
     }
 
-    static typename Solver::LinArray& get_linearization(Solver& s) { return s.linearization_; }
+    static typename Solver::LinArray& get_linearization(Solver& s)
+    {
+        s.active_linearization_fresh_ = false;
+        return s.linearization_;
+    }
     static const typename Solver::LinArray& get_linearization(const Solver& s)
     {
         return s.linearization_;

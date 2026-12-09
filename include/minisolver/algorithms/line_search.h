@@ -50,10 +50,8 @@ protected:
     static void evaluate_trial_stage_(IterStage& trial_stage, const ProbStage& prob_stage,
         double objective_scale, double current_dt, bool is_terminal, const SolverConfig& config)
     {
-        LinStage scratch_lin;
-        detail::evaluate_model_stage_raw<Model>(
-            trial_stage, prob_stage, config, current_dt, scratch_lin, is_terminal);
-        detail::apply_stage_value_scaling(trial_stage, prob_stage, objective_scale, config);
+        detail::evaluate_stage_values<Model>(
+            trial_stage, prob_stage, objective_scale, config, current_dt, is_terminal);
     }
 
     static void build_trial_trajectory_(TrajArray& trial, const TrajArray& active,
@@ -126,7 +124,7 @@ public:
         auto& trial = trajectory.trial();
         Base::build_trial_trajectory_(trial, active, dir, problem, N, alpha, config);
         trajectory.swap();
-        return LineSearchResult(alpha);
+        return LineSearchResult(alpha, true);
     }
 };
 
@@ -415,7 +413,7 @@ public:
             return LineSearchResult(0.0);
         }
 
-        return LineSearchResult(alpha);
+        return LineSearchResult(alpha, true);
     }
 };
 
@@ -820,6 +818,7 @@ public:
 
         if (accepted) {
             trajectory.swap();
+            result.swapped = true;
             if (accepted_type == AcceptedStepType::HType) {
                 if (filter_size_ < FILTER_CAPACITY) {
                     filter[filter_size_] = { theta_0, phi_0 };
