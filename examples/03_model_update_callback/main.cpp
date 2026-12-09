@@ -14,8 +14,6 @@ struct CallbackDemoModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = { "x_ref" };
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
@@ -27,38 +25,65 @@ struct CallbackDemoModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.f_resid(0) = kp.x(0) + dt * kp.u(0);
-        kp.A.setIdentity();
-        kp.B.setZero();
-        kp.B(0, 0) = dt;
+        const T error = iter.x(0) - prob.p(0);
+        iter.cost_unscaled = error * error + T(0.05) * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.g_val.setZero();
-        kp.C.setZero();
-        kp.D.setZero();
+        const T error = iter.x(0) - prob.p(0);
+        iter.cost_unscaled = error * error;
+        iter.cost = iter.cost_unscaled;
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        const T error = kp.x(0) - kp.p(0);
-        kp.cost = error * error + T(0.05) * kp.u(0) * kp.u(0);
-        kp.q(0) = T(2.0) * error;
-        kp.r(0) = T(0.1) * kp.u(0);
-        kp.Q.setZero();
-        kp.Q(0, 0) = T(2.0);
-        kp.R.setZero();
-        kp.R(0, 0) = T(0.1);
-        kp.H.setZero();
+        lin.A.setIdentity();
+        lin.B.setZero();
+        lin.B(0, 0) = dt;
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        const T error = iter.x(0) - prob.p(0);
+        lin.q(0) = T(2.0) * error;
+        lin.r(0) = T(0.1) * iter.u(0);
+        lin.Q.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.R(0, 0) = T(0.1);
+        lin.H.setZero();
+        lin.C.setZero();
+        lin.D.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T error = iter.x(0) - prob.p(0);
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * error;
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C.setZero();
+        lin.D.setZero();
     }
 };
 

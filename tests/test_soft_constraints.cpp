@@ -57,10 +57,10 @@ struct SoftModel {
     }
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(l1_weights[0]);
-        kp.l2_weight(0) = T(l2_weights[0]);
+        prob.l1_weight(0) = T(l1_weights[0]);
+        prob.l2_weight(0) = T(l2_weights[0]);
     }
 
     template <typename T>
@@ -73,59 +73,68 @@ struct SoftModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        T x = kp.x(0);
-        T u = kp.u(0);
-        kp.f_resid(0) = x + u * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-    }
-
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        T x = kp.x(0);
+        const T diff = iter.x(0) - T(10.0);
+        iter.cost_unscaled = diff * diff + T(1e-4) * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
         // x <= 5 -> x - 5 <= 0
-        kp.g_val(0) = x - 5.0;
-        kp.C(0, 0) = 1.0;
-        kp.D(0, 0) = 0.0;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_cost_impl(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        T x = kp.x(0);
-        T u = kp.u(0);
-        // Cost: (x - 10)^2 + 1e-4 * u^2 (small regularization)
-        T diff = x - 10.0;
-        kp.cost = diff * diff + 1e-4 * u * u;
-
-        kp.q(0) = 2 * diff;
-        kp.r(0) = 2e-4 * u;
-
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2e-4;
-        kp.H.setZero();
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_impl(kp);
-    }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_impl(kp);
-    }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_impl(kp);
-    }
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        const T diff = iter.x(0) - T(10.0);
+        iter.cost_unscaled = diff * diff;
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T diff = iter.x(0) - T(10.0);
+        lin.q(0) = T(2.0) * diff;
+        lin.r(0) = T(2e-4) * iter.u(0);
+        lin.Q(0, 0) = T(2.0);
+        lin.R(0, 0) = T(2e-4);
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D(0, 0) = T(0.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T diff = iter.x(0) - T(10.0);
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * diff;
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D.setZero();
     }
 };
 
@@ -160,10 +169,10 @@ struct ParameterWeightedL1Model {
     static constexpr std::array<const char*, NP> param_names = { "w" };
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = kp.p(0);
-        kp.l2_weight(0) = T(0);
+        prob.l1_weight(0) = prob.p(0);
+        prob.l2_weight(0) = T(0);
     }
 
     template <typename T>
@@ -176,43 +185,67 @@ struct ParameterWeightedL1Model {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
+        const T diff = iter.x(0) - T(10.0);
+        iter.cost_unscaled = diff * diff + T(1e-4) * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.g_val(0) = kp.x(0) - 5.0;
-        kp.C(0, 0) = 1.0;
-        kp.D(0, 0) = 0.0;
+        const T diff = iter.x(0) - T(10.0);
+        iter.cost_unscaled = diff * diff;
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_cost_impl(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        const T diff = kp.x(0) - 10.0;
-        kp.cost = diff * diff + 1e-4 * kp.u(0) * kp.u(0);
-        kp.q(0) = 2 * diff;
-        kp.r(0) = 2e-4 * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2e-4;
-        kp.H.setZero();
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_impl(kp);
+        const T diff = iter.x(0) - T(10.0);
+        lin.q(0) = T(2.0) * diff;
+        lin.r(0) = T(2e-4) * iter.u(0);
+        lin.Q(0, 0) = T(2.0);
+        lin.R(0, 0) = T(2e-4);
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D(0, 0) = T(0.0);
     }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_impl(kp);
-    }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_impl(kp);
+        const T diff = iter.x(0) - T(10.0);
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * diff;
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D.setZero();
     }
 };
 
@@ -302,63 +335,63 @@ TEST(SoftConstraintTest, L1TinyWeightInitializationStaysFinite)
 {
     SoftModel::set_l1(1e-7);
 
-    KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP> kp;
-    kp.set_zero();
-    kp.g_val(0) = -0.5;
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    iter.g_val(0) = -0.5;
     constexpr double mu = 1e-10;
 
-    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(kp, 0, mu);
+    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(iter, prob, 0, mu);
 
-    EXPECT_TRUE(std::isfinite(kp.s(0)));
-    EXPECT_TRUE(std::isfinite(kp.lam(0)));
-    EXPECT_TRUE(std::isfinite(kp.soft_s(0)));
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_LT(kp.lam(0), SoftModel::l1_weights[0]);
-    EXPECT_GT(kp.soft_s(0), 0.0);
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-14);
-    EXPECT_NEAR(kp.soft_s(0) * (SoftModel::l1_weights[0] - kp.lam(0)), mu, 1e-14);
-    EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.soft_s(0), 0.0, 1e-8);
+    EXPECT_TRUE(std::isfinite(iter.s(0)));
+    EXPECT_TRUE(std::isfinite(iter.lam(0)));
+    EXPECT_TRUE(std::isfinite(iter.soft_s(0)));
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_LT(iter.lam(0), SoftModel::l1_weights[0]);
+    EXPECT_GT(iter.soft_s(0), 0.0);
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-14);
+    EXPECT_NEAR(iter.soft_s(0) * (SoftModel::l1_weights[0] - iter.lam(0)), mu, 1e-14);
+    EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.soft_s(0), 0.0, 1e-8);
 }
 
 TEST(InitializationTest, HardConstraintInitializesPositiveCentralPath)
 {
     SolverConfig config;
-    using Knot = KnotPoint<double, HardInitializationModel::NX, HardInitializationModel::NU,
-        HardInitializationModel::NC, HardInitializationModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.g_val(0) = -0.25;
+    StageIterate<double, HardInitializationModel::NX, HardInitializationModel::NU,
+        HardInitializationModel::NC>
+        iter;
+    StageProblemData<double, HardInitializationModel::NC, HardInitializationModel::NP> prob;
+    iter.g_val(0) = -0.25;
     constexpr double mu = 1e-4;
 
     detail::InitializationKernel::initialize_constraint_primal_dual<HardInitializationModel>(
-        kp, 0, mu, config);
+        iter, prob, 0, mu, config);
 
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-14);
-    EXPECT_NEAR(kp.g_val(0) + kp.s(0), 0.0, 1e-14);
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-14);
+    EXPECT_NEAR(iter.g_val(0) + iter.s(0), 0.0, 1e-14);
 }
 
 TEST(InitializationTest, ConstraintInitializationRefreshesRuntimeSoftWeight)
 {
     SolverConfig config;
-    using Knot = KnotPoint<double, ParameterWeightedL1Model::NX, ParameterWeightedL1Model::NU,
-        ParameterWeightedL1Model::NC, ParameterWeightedL1Model::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.p(0) = 0.75;
-    kp.g_val(0) = -0.25;
+    StageIterate<double, ParameterWeightedL1Model::NX, ParameterWeightedL1Model::NU,
+        ParameterWeightedL1Model::NC>
+        iter;
+    StageProblemData<double, ParameterWeightedL1Model::NC, ParameterWeightedL1Model::NP> prob;
+    prob.p(0) = 0.75;
+    iter.g_val(0) = -0.25;
     constexpr double mu = 1e-4;
 
     detail::InitializationKernel::initialize_constraint_primal_dual<ParameterWeightedL1Model>(
-        kp, 0, mu, config);
+        iter, prob, 0, mu, config);
 
-    EXPECT_DOUBLE_EQ(kp.l1_weight(0), 0.75);
-    EXPECT_DOUBLE_EQ(kp.l2_weight(0), 0.0);
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_GT(kp.soft_s(0), 0.0);
+    EXPECT_DOUBLE_EQ(prob.l1_weight(0), 0.75);
+    EXPECT_DOUBLE_EQ(prob.l2_weight(0), 0.0);
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_GT(iter.soft_s(0), 0.0);
 }
 
 TEST(SoftConstraintTest, L1BarrierDerivativeUsesSharedSoftDualFloor)
@@ -368,22 +401,24 @@ TEST(SoftConstraintTest, L1BarrierDerivativeUsesSharedSoftDualFloor)
     SolverConfig config;
     config.min_barrier_slack = 1e-12;
 
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.s(0) = 1.0;
-    kp.lam(0) = SoftModel::l1_weights[0] - 1.5e-12;
-    kp.soft_s(0) = 1.0;
-    kp.C(0, 0) = 1.0;
-    SoftModel::update_soft_constraint_weights(kp);
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    StageLinearization<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> lin;
+    StageRiccatiWorkspace<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> ric;
+    lin.Q.setZero();
+    iter.s(0) = 1.0;
+    iter.lam(0) = SoftModel::l1_weights[0] - 1.5e-12;
+    iter.soft_s(0) = 1.0;
+    lin.C(0, 0) = 1.0;
+    SoftModel::update_soft_constraint_weights(prob);
 
-    RiccatiWorkspace<Knot> workspace;
-    compute_barrier_derivatives<Knot, SoftModel>(kp, 1e-10, config, workspace);
+    compute_barrier_derivatives<SoftModel>(iter, prob, lin, ric, 1e-10, config);
 
     const double soft_dual_floor = detail::l1_soft_dual_floor(SoftModel::l1_weights[0], config);
-    const double expected_sigma = 1.0 / (kp.s(0) / kp.lam(0) + kp.soft_s(0) / soft_dual_floor);
+    const double expected_sigma
+        = 1.0 / (iter.s(0) / iter.lam(0) + iter.soft_s(0) / soft_dual_floor);
 
-    EXPECT_NEAR(kp.Q_bar(0, 0) - kp.Q(0, 0), expected_sigma, 1e-15)
+    EXPECT_NEAR(ric.Q_bar(0, 0) - lin.Q(0, 0), expected_sigma, 1e-15)
         << "Riccati barrier derivatives must use the same L1 soft-dual floor as "
            "initialization/restoration.";
 }
@@ -391,18 +426,24 @@ TEST(SoftConstraintTest, L1BarrierDerivativeUsesSharedSoftDualFloor)
 TEST(SoftConstraintTest, HardBarrierDerivativeUsesLamOverS)
 {
     SolverConfig config;
-    using Knot = KnotPoint<double, HardInitializationModel::NX, HardInitializationModel::NU,
-        HardInitializationModel::NC, HardInitializationModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.s(0) = 2.0;
-    kp.lam(0) = 0.5;
-    kp.C(0, 0) = 1.0;
+    StageIterate<double, HardInitializationModel::NX, HardInitializationModel::NU,
+        HardInitializationModel::NC>
+        iter;
+    StageProblemData<double, HardInitializationModel::NC, HardInitializationModel::NP> prob;
+    StageLinearization<double, HardInitializationModel::NX, HardInitializationModel::NU,
+        HardInitializationModel::NC>
+        lin;
+    StageRiccatiWorkspace<double, HardInitializationModel::NX, HardInitializationModel::NU,
+        HardInitializationModel::NC>
+        ric;
+    lin.Q.setZero();
+    iter.s(0) = 2.0;
+    iter.lam(0) = 0.5;
+    lin.C(0, 0) = 1.0;
 
-    RiccatiWorkspace<Knot> workspace;
-    compute_barrier_derivatives<Knot, HardInitializationModel>(kp, 1e-2, config, workspace);
+    compute_barrier_derivatives<HardInitializationModel>(iter, prob, lin, ric, 1e-2, config);
 
-    EXPECT_NEAR(kp.Q_bar(0, 0) - kp.Q(0, 0), kp.lam(0) / kp.s(0), 1e-15)
+    EXPECT_NEAR(ric.Q_bar(0, 0) - lin.Q(0, 0), iter.lam(0) / iter.s(0), 1e-15)
         << "Hard rows should assemble the standard diagonal sigma = lam / s.";
 }
 
@@ -411,48 +452,55 @@ TEST(SoftConstraintTest, PureL2BarrierDerivativeUsesEffectiveWeight)
     SoftModel::set_l2(3.0);
 
     SolverConfig config;
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.s(0) = 1.25;
-    kp.lam(0) = 0.7;
-    kp.C(0, 0) = 1.0;
-    SoftModel::update_soft_constraint_weights(kp);
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    StageLinearization<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> lin;
+    StageRiccatiWorkspace<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> ric;
+    lin.Q.setZero();
+    iter.s(0) = 1.25;
+    iter.lam(0) = 0.7;
+    lin.C(0, 0) = 1.0;
+    SoftModel::update_soft_constraint_weights(prob);
 
-    RiccatiWorkspace<Knot> workspace;
-    compute_barrier_derivatives<Knot, SoftModel>(kp, 5e-2, config, workspace);
+    compute_barrier_derivatives<SoftModel>(iter, prob, lin, ric, 5e-2, config);
 
-    const double w = detail::effective_l2_soft_weight<SoftModel>(kp, 0, config);
-    const double expected_sigma = 1.0 / (kp.s(0) / kp.lam(0) + 1.0 / w);
+    const double w = detail::effective_l2_soft_weight<SoftModel>(prob, 0, config);
+    const double expected_sigma = 1.0 / (iter.s(0) / iter.lam(0) + 1.0 / w);
 
-    EXPECT_NEAR(kp.Q_bar(0, 0) - kp.Q(0, 0), expected_sigma, 1e-15);
+    EXPECT_NEAR(ric.Q_bar(0, 0) - lin.Q(0, 0), expected_sigma, 1e-15);
 }
 
 TEST(SoftConstraintTest, HardDualRecoveryMatchesBarrierDerivativeFormula)
 {
     SolverConfig config;
-    using Knot = KnotPoint<double, HardInitializationModel::NX, HardInitializationModel::NU,
-        HardInitializationModel::NC, HardInitializationModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.s(0) = 1.25;
-    kp.lam(0) = 0.7;
-    kp.g_val(0) = -0.4;
-    kp.C(0, 0) = 1.0;
-    kp.D(0, 0) = 0.0;
-    kp.dx(0) = 0.2;
+    StageIterate<double, HardInitializationModel::NX, HardInitializationModel::NU,
+        HardInitializationModel::NC>
+        iter;
+    StageProblemData<double, HardInitializationModel::NC, HardInitializationModel::NP> prob;
+    StageLinearization<double, HardInitializationModel::NX, HardInitializationModel::NU,
+        HardInitializationModel::NC>
+        lin;
+    StageDirection<double, HardInitializationModel::NX, HardInitializationModel::NU,
+        HardInitializationModel::NC>
+        dir;
+    iter.s(0) = 1.25;
+    iter.lam(0) = 0.7;
+    iter.g_val(0) = -0.4;
+    lin.C(0, 0) = 1.0;
+    lin.D(0, 0) = 0.0;
+    dir.dx(0) = 0.2;
     constexpr double mu = 5e-2;
 
-    const double r_y = kp.s(0) * kp.lam(0) - mu;
-    const double r_prim = kp.g_val(0) + kp.s(0);
-    const double constraint_step = kp.C(0, 0) * kp.dx(0);
-    const double expected_dlam = (-r_y + kp.lam(0) * (r_prim + constraint_step)) / kp.s(0);
+    const double r_y = iter.s(0) * iter.lam(0) - mu;
+    const double r_prim = iter.g_val(0) + iter.s(0);
+    const double constraint_step = lin.C(0, 0) * dir.dx(0);
+    const double expected_dlam = (-r_y + iter.lam(0) * (r_prim + constraint_step)) / iter.s(0);
     const double expected_ds = -r_prim - constraint_step;
 
-    recover_dual_search_directions<Knot, HardInitializationModel>(kp, mu, config);
+    recover_dual_search_directions<HardInitializationModel>(iter, prob, lin, dir, mu, config);
 
-    EXPECT_NEAR(kp.dlam(0), expected_dlam, 1e-15);
-    EXPECT_NEAR(kp.ds(0), expected_ds, 1e-15);
+    EXPECT_NEAR(dir.dlam(0), expected_dlam, 1e-15);
+    EXPECT_NEAR(dir.ds(0), expected_ds, 1e-15);
 }
 
 TEST(SoftConstraintTest, PureL1DualRecoveryUsesImplicitSoftDual)
@@ -460,35 +508,36 @@ TEST(SoftConstraintTest, PureL1DualRecoveryUsesImplicitSoftDual)
     SoftModel::set_l1(2.0);
 
     SolverConfig config;
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.s(0) = 1.25;
-    kp.lam(0) = 0.7;
-    kp.soft_s(0) = 0.4;
-    kp.g_val(0) = -0.85;
-    kp.C(0, 0) = 1.0;
-    kp.D(0, 0) = 0.0;
-    kp.dx(0) = 0.2;
-    SoftModel::update_soft_constraint_weights(kp);
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    StageLinearization<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> lin;
+    StageDirection<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> dir;
+    iter.s(0) = 1.25;
+    iter.lam(0) = 0.7;
+    iter.soft_s(0) = 0.4;
+    iter.g_val(0) = -0.85;
+    lin.C(0, 0) = 1.0;
+    lin.D(0, 0) = 0.0;
+    dir.dx(0) = 0.2;
+    SoftModel::update_soft_constraint_weights(prob);
 
     constexpr double mu = 5e-2;
-    const double soft_dual = SoftModel::l1_weights[0] - kp.lam(0);
-    const double r_y = kp.s(0) * kp.lam(0) - mu;
-    const double r_eq = kp.g_val(0) + kp.s(0) - kp.soft_s(0);
-    const double r_z = kp.soft_s(0) * soft_dual - mu;
-    const double sigma = 1.0 / (kp.s(0) / kp.lam(0) + kp.soft_s(0) / soft_dual);
-    const double constraint_step = kp.C(0, 0) * kp.dx(0);
+    const double soft_dual = SoftModel::l1_weights[0] - iter.lam(0);
+    const double r_y = iter.s(0) * iter.lam(0) - mu;
+    const double r_eq = iter.g_val(0) + iter.s(0) - iter.soft_s(0);
+    const double r_z = iter.soft_s(0) * soft_dual - mu;
+    const double sigma = 1.0 / (iter.s(0) / iter.lam(0) + iter.soft_s(0) / soft_dual);
+    const double constraint_step = lin.C(0, 0) * dir.dx(0);
     const double expected_dlam
-        = sigma * (constraint_step + r_eq - r_y / kp.lam(0) + r_z / soft_dual);
-    const double expected_ds = (-r_y - kp.s(0) * expected_dlam) / kp.lam(0);
-    const double expected_dsoft_s = -(r_z - kp.soft_s(0) * expected_dlam) / soft_dual;
+        = sigma * (constraint_step + r_eq - r_y / iter.lam(0) + r_z / soft_dual);
+    const double expected_ds = (-r_y - iter.s(0) * expected_dlam) / iter.lam(0);
+    const double expected_dsoft_s = -(r_z - iter.soft_s(0) * expected_dlam) / soft_dual;
 
-    recover_dual_search_directions<Knot, SoftModel>(kp, mu, config);
+    recover_dual_search_directions<SoftModel>(iter, prob, lin, dir, mu, config);
 
-    EXPECT_NEAR(kp.dlam(0), expected_dlam, 1e-15);
-    EXPECT_NEAR(kp.ds(0), expected_ds, 1e-15);
-    EXPECT_NEAR(kp.dsoft_s(0), expected_dsoft_s, 1e-15);
+    EXPECT_NEAR(dir.dlam(0), expected_dlam, 1e-15);
+    EXPECT_NEAR(dir.ds(0), expected_ds, 1e-15);
+    EXPECT_NEAR(dir.dsoft_s(0), expected_dsoft_s, 1e-15);
 }
 
 TEST(SoftConstraintTest, PureL2DualRecoveryUsesEffectiveWeight)
@@ -496,30 +545,31 @@ TEST(SoftConstraintTest, PureL2DualRecoveryUsesEffectiveWeight)
     SoftModel::set_l2(3.0);
 
     SolverConfig config;
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.s(0) = 1.25;
-    kp.lam(0) = 0.7;
-    kp.g_val(0) = -0.5;
-    kp.C(0, 0) = 1.0;
-    kp.D(0, 0) = 0.0;
-    kp.dx(0) = 0.2;
-    SoftModel::update_soft_constraint_weights(kp);
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    StageLinearization<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> lin;
+    StageDirection<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> dir;
+    iter.s(0) = 1.25;
+    iter.lam(0) = 0.7;
+    iter.g_val(0) = -0.5;
+    lin.C(0, 0) = 1.0;
+    lin.D(0, 0) = 0.0;
+    dir.dx(0) = 0.2;
+    SoftModel::update_soft_constraint_weights(prob);
 
     constexpr double mu = 5e-2;
-    const double w = detail::effective_l2_soft_weight<SoftModel>(kp, 0, config);
-    const double r_y = kp.s(0) * kp.lam(0) - mu;
-    const double r_prim_l2 = kp.g_val(0) + kp.s(0) - kp.lam(0) / w;
-    const double constraint_step = kp.C(0, 0) * kp.dx(0);
+    const double w = detail::effective_l2_soft_weight<SoftModel>(prob, 0, config);
+    const double r_y = iter.s(0) * iter.lam(0) - mu;
+    const double r_prim_l2 = iter.g_val(0) + iter.s(0) - iter.lam(0) / w;
+    const double constraint_step = lin.C(0, 0) * dir.dx(0);
     const double expected_dlam
-        = (-r_y + kp.lam(0) * (r_prim_l2 + constraint_step)) / (kp.s(0) + kp.lam(0) / w);
+        = (-r_y + iter.lam(0) * (r_prim_l2 + constraint_step)) / (iter.s(0) + iter.lam(0) / w);
     const double expected_ds = -r_prim_l2 - constraint_step + expected_dlam / w;
 
-    recover_dual_search_directions<Knot, SoftModel>(kp, mu, config);
+    recover_dual_search_directions<SoftModel>(iter, prob, lin, dir, mu, config);
 
-    EXPECT_NEAR(kp.dlam(0), expected_dlam, 1e-15);
-    EXPECT_NEAR(kp.ds(0), expected_ds, 1e-15);
+    EXPECT_NEAR(dir.dlam(0), expected_dlam, 1e-15);
+    EXPECT_NEAR(dir.ds(0), expected_ds, 1e-15);
 }
 
 TEST(SoftConstraintTest, MixedL1L2InitializationUsesCombinedSoftDual)
@@ -527,23 +577,23 @@ TEST(SoftConstraintTest, MixedL1L2InitializationUsesCombinedSoftDual)
     SoftModel::set_l1_l2(2.0, 3.0);
 
     SolverConfig config;
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.g_val(0) = -0.35;
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    iter.g_val(0) = -0.35;
     constexpr double mu = 1e-4;
 
-    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(kp, 0, mu, config);
+    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(
+        iter, prob, 0, mu, config);
 
     const double soft_dual
-        = SoftModel::l1_weights[0] + SoftModel::l2_weights[0] * kp.soft_s(0) - kp.lam(0);
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_GT(kp.soft_s(0), 0.0);
+        = SoftModel::l1_weights[0] + SoftModel::l2_weights[0] * iter.soft_s(0) - iter.lam(0);
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_GT(iter.soft_s(0), 0.0);
     EXPECT_GT(soft_dual, detail::l1_soft_dual_floor(SoftModel::l1_weights[0], config));
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-12);
-    EXPECT_NEAR(kp.soft_s(0) * soft_dual, mu, 1e-12);
-    EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.soft_s(0), 0.0, 1e-12);
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-12);
+    EXPECT_NEAR(iter.soft_s(0) * soft_dual, mu, 1e-12);
+    EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.soft_s(0), 0.0, 1e-12);
 }
 
 TEST(SoftConstraintTest, MixedL1L2BarrierDerivativeUsesBothWeights)
@@ -551,24 +601,25 @@ TEST(SoftConstraintTest, MixedL1L2BarrierDerivativeUsesBothWeights)
     SoftModel::set_l1_l2(2.0, 3.0);
 
     SolverConfig config;
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.s(0) = 1.25;
-    kp.lam(0) = 0.7;
-    kp.soft_s(0) = 0.4;
-    kp.C(0, 0) = 1.0;
-    SoftModel::update_soft_constraint_weights(kp);
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    StageLinearization<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> lin;
+    StageRiccatiWorkspace<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> ric;
+    lin.Q.setZero();
+    iter.s(0) = 1.25;
+    iter.lam(0) = 0.7;
+    iter.soft_s(0) = 0.4;
+    lin.C(0, 0) = 1.0;
+    SoftModel::update_soft_constraint_weights(prob);
 
-    RiccatiWorkspace<Knot> workspace;
-    compute_barrier_derivatives<Knot, SoftModel>(kp, 5e-2, config, workspace);
+    compute_barrier_derivatives<SoftModel>(iter, prob, lin, ric, 5e-2, config);
 
     const double soft_dual
-        = SoftModel::l1_weights[0] + SoftModel::l2_weights[0] * kp.soft_s(0) - kp.lam(0);
-    const double soft_denom = soft_dual + SoftModel::l2_weights[0] * kp.soft_s(0);
-    const double expected_sigma = 1.0 / (kp.s(0) / kp.lam(0) + kp.soft_s(0) / soft_denom);
+        = SoftModel::l1_weights[0] + SoftModel::l2_weights[0] * iter.soft_s(0) - iter.lam(0);
+    const double soft_denom = soft_dual + SoftModel::l2_weights[0] * iter.soft_s(0);
+    const double expected_sigma = 1.0 / (iter.s(0) / iter.lam(0) + iter.soft_s(0) / soft_denom);
 
-    EXPECT_NEAR(kp.Q_bar(0, 0) - kp.Q(0, 0), expected_sigma, 1e-15)
+    EXPECT_NEAR(ric.Q_bar(0, 0) - lin.Q(0, 0), expected_sigma, 1e-15)
         << "Same-row L1+L2 must use the combined soft dual "
            "w1 + w2*soft_s - lam, not the pure L1 or pure L2 branch.";
 }
@@ -578,32 +629,33 @@ TEST(SoftConstraintTest, MixedL1L2DualRecoveryUsesBothWeights)
     SoftModel::set_l1_l2(2.0, 3.0);
 
     SolverConfig config;
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.s(0) = 1.25;
-    kp.lam(0) = 0.7;
-    kp.soft_s(0) = 0.4;
-    kp.g_val(0) = -0.85;
-    SoftModel::update_soft_constraint_weights(kp);
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    StageLinearization<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> lin;
+    StageDirection<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> dir;
+    iter.s(0) = 1.25;
+    iter.lam(0) = 0.7;
+    iter.soft_s(0) = 0.4;
+    iter.g_val(0) = -0.85;
+    SoftModel::update_soft_constraint_weights(prob);
 
     constexpr double mu = 5e-2;
     const double soft_dual
-        = SoftModel::l1_weights[0] + SoftModel::l2_weights[0] * kp.soft_s(0) - kp.lam(0);
-    const double soft_denom = soft_dual + SoftModel::l2_weights[0] * kp.soft_s(0);
-    const double r_y = kp.s(0) * kp.lam(0) - mu;
-    const double r_eq = kp.g_val(0) + kp.s(0) - kp.soft_s(0);
-    const double r_z = kp.soft_s(0) * soft_dual - mu;
-    const double sigma = 1.0 / (kp.s(0) / kp.lam(0) + kp.soft_s(0) / soft_denom);
-    const double expected_dlam = sigma * (r_eq - r_y / kp.lam(0) + r_z / soft_denom);
-    const double expected_ds = (-r_y - kp.s(0) * expected_dlam) / kp.lam(0);
-    const double expected_dsoft_s = -(r_z - kp.soft_s(0) * expected_dlam) / soft_denom;
+        = SoftModel::l1_weights[0] + SoftModel::l2_weights[0] * iter.soft_s(0) - iter.lam(0);
+    const double soft_denom = soft_dual + SoftModel::l2_weights[0] * iter.soft_s(0);
+    const double r_y = iter.s(0) * iter.lam(0) - mu;
+    const double r_eq = iter.g_val(0) + iter.s(0) - iter.soft_s(0);
+    const double r_z = iter.soft_s(0) * soft_dual - mu;
+    const double sigma = 1.0 / (iter.s(0) / iter.lam(0) + iter.soft_s(0) / soft_denom);
+    const double expected_dlam = sigma * (r_eq - r_y / iter.lam(0) + r_z / soft_denom);
+    const double expected_ds = (-r_y - iter.s(0) * expected_dlam) / iter.lam(0);
+    const double expected_dsoft_s = -(r_z - iter.soft_s(0) * expected_dlam) / soft_denom;
 
-    recover_dual_search_directions<Knot, SoftModel>(kp, mu, config);
+    recover_dual_search_directions<SoftModel>(iter, prob, lin, dir, mu, config);
 
-    EXPECT_NEAR(kp.dlam(0), expected_dlam, 1e-15);
-    EXPECT_NEAR(kp.ds(0), expected_ds, 1e-15);
-    EXPECT_NEAR(kp.dsoft_s(0), expected_dsoft_s, 1e-15);
+    EXPECT_NEAR(dir.dlam(0), expected_dlam, 1e-15);
+    EXPECT_NEAR(dir.ds(0), expected_ds, 1e-15);
+    EXPECT_NEAR(dir.dsoft_s(0), expected_dsoft_s, 1e-15);
 }
 
 TEST(SoftConstraintTest, L1NegativeSoftDualDoesNotReduceAverageComplementarity)
@@ -694,21 +746,21 @@ TEST(SoftConstraintTest, ZeroL2WeightInitializesAsRegularizedSoftRow)
     SoftModel::set_l2(0.0);
 
     SolverConfig config;
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.g_val(0) = -0.5;
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    iter.g_val(0) = -0.5;
     constexpr double mu = 1e-4;
 
-    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(kp, 0, mu, config);
+    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(
+        iter, prob, 0, mu, config);
 
     const double w_eff = detail::barrier_floor(config);
-    EXPECT_TRUE(std::isfinite(kp.s(0)));
-    EXPECT_TRUE(std::isfinite(kp.lam(0)));
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-12);
-    EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.lam(0) / w_eff, 0.0, 1e-8)
+    EXPECT_TRUE(std::isfinite(iter.s(0)));
+    EXPECT_TRUE(std::isfinite(iter.lam(0)));
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-12);
+    EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.lam(0) / w_eff, 0.0, 1e-8)
         << "A structurally soft L2 row with zero runtime weight should use the "
            "regularized L2 path, not fall back to hard-constraint initialization.";
 }
@@ -718,21 +770,21 @@ TEST(SoftConstraintTest, ZeroL1WeightInitializesAsRegularizedSoftRow)
     SoftModel::set_l1(0.0);
 
     SolverConfig config;
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.g_val(0) = -0.5;
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    iter.g_val(0) = -0.5;
     constexpr double mu = 1e-4;
 
-    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(kp, 0, mu, config);
+    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(
+        iter, prob, 0, mu, config);
 
     const double w_eff = detail::barrier_floor(config);
-    EXPECT_TRUE(std::isfinite(kp.s(0)));
-    EXPECT_TRUE(std::isfinite(kp.lam(0)));
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-12);
-    EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.lam(0) / w_eff, 0.0, 1e-8)
+    EXPECT_TRUE(std::isfinite(iter.s(0)));
+    EXPECT_TRUE(std::isfinite(iter.lam(0)));
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-12);
+    EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.lam(0) / w_eff, 0.0, 1e-8)
         << "An inactive structural L1 row should use the same regularized "
            "soft-row path as zero L2 weight.";
 }
@@ -742,20 +794,20 @@ TEST(SoftConstraintTest, MixedL1L2WithZeroL1UsesL2Path)
     SoftModel::set_l1_l2(0.0, 3.0);
 
     SolverConfig config;
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.g_val(0) = -0.5;
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    iter.g_val(0) = -0.5;
     constexpr double mu = 1e-4;
 
-    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(kp, 0, mu, config);
+    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(
+        iter, prob, 0, mu, config);
 
-    EXPECT_TRUE(std::isfinite(kp.s(0)));
-    EXPECT_TRUE(std::isfinite(kp.lam(0)));
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-12);
-    EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.lam(0) / SoftModel::l2_weights[0], 0.0, 1e-12);
+    EXPECT_TRUE(std::isfinite(iter.s(0)));
+    EXPECT_TRUE(std::isfinite(iter.lam(0)));
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-12);
+    EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.lam(0) / SoftModel::l2_weights[0], 0.0, 1e-12);
 }
 
 TEST(SoftConstraintTest, MixedL1L2WithZeroL2UsesL1Path)
@@ -763,25 +815,25 @@ TEST(SoftConstraintTest, MixedL1L2WithZeroL2UsesL1Path)
     SoftModel::set_l1_l2(2.0, 0.0);
 
     SolverConfig config;
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.g_val(0) = -0.5;
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    iter.g_val(0) = -0.5;
     constexpr double mu = 1e-4;
 
-    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(kp, 0, mu, config);
+    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(
+        iter, prob, 0, mu, config);
 
-    const double soft_dual = SoftModel::l1_weights[0] - kp.lam(0);
-    EXPECT_TRUE(std::isfinite(kp.s(0)));
-    EXPECT_TRUE(std::isfinite(kp.lam(0)));
-    EXPECT_TRUE(std::isfinite(kp.soft_s(0)));
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_GT(kp.soft_s(0), 0.0);
+    const double soft_dual = SoftModel::l1_weights[0] - iter.lam(0);
+    EXPECT_TRUE(std::isfinite(iter.s(0)));
+    EXPECT_TRUE(std::isfinite(iter.lam(0)));
+    EXPECT_TRUE(std::isfinite(iter.soft_s(0)));
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_GT(iter.soft_s(0), 0.0);
     EXPECT_GT(soft_dual, detail::l1_soft_dual_floor(SoftModel::l1_weights[0], config));
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-12);
-    EXPECT_NEAR(kp.soft_s(0) * soft_dual, mu, 1e-12);
-    EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.soft_s(0), 0.0, 1e-12);
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-12);
+    EXPECT_NEAR(iter.soft_s(0) * soft_dual, mu, 1e-12);
+    EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.soft_s(0), 0.0, 1e-12);
 }
 
 TEST(SoftConstraintTest, MixedL1L2WithBothZeroUsesRegularizedSoftRow)
@@ -789,21 +841,21 @@ TEST(SoftConstraintTest, MixedL1L2WithBothZeroUsesRegularizedSoftRow)
     SoftModel::set_l1_l2(0.0, 0.0);
 
     SolverConfig config;
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.g_val(0) = -0.5;
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    iter.g_val(0) = -0.5;
     constexpr double mu = 1e-4;
 
-    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(kp, 0, mu, config);
+    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(
+        iter, prob, 0, mu, config);
 
     const double w_eff = detail::barrier_floor(config);
-    EXPECT_TRUE(std::isfinite(kp.s(0)));
-    EXPECT_TRUE(std::isfinite(kp.lam(0)));
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-12);
-    EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.lam(0) / w_eff, 0.0, 1e-8);
+    EXPECT_TRUE(std::isfinite(iter.s(0)));
+    EXPECT_TRUE(std::isfinite(iter.lam(0)));
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-12);
+    EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.lam(0) / w_eff, 0.0, 1e-8);
 }
 
 TEST(SoftConstraintTest, TinyInactiveL1WeightUsesRegularizedSoftRow)
@@ -811,22 +863,22 @@ TEST(SoftConstraintTest, TinyInactiveL1WeightUsesRegularizedSoftRow)
     SolverConfig config;
     SoftModel::set_l1(detail::barrier_floor(config));
 
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.g_val(0) = -0.5;
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    iter.g_val(0) = -0.5;
     constexpr double mu = 1e-4;
 
-    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(kp, 0, mu, config);
+    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(
+        iter, prob, 0, mu, config);
 
     const double w_eff = detail::barrier_floor(config);
-    EXPECT_FALSE(detail::active_l1_soft_constraint<SoftModel>(kp, 0, config));
-    EXPECT_TRUE(std::isfinite(kp.s(0)));
-    EXPECT_TRUE(std::isfinite(kp.lam(0)));
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-12);
-    EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.lam(0) / w_eff, 0.0, 1e-8);
+    EXPECT_FALSE(detail::active_l1_soft_constraint<SoftModel>(prob, 0, config));
+    EXPECT_TRUE(std::isfinite(iter.s(0)));
+    EXPECT_TRUE(std::isfinite(iter.lam(0)));
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-12);
+    EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.lam(0) / w_eff, 0.0, 1e-8);
 }
 
 TEST(SoftConstraintTest, TinyL2WeightUsesEffectiveFloor)
@@ -834,22 +886,22 @@ TEST(SoftConstraintTest, TinyL2WeightUsesEffectiveFloor)
     SolverConfig config;
     SoftModel::set_l2(0.5 * detail::barrier_floor(config));
 
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.g_val(0) = -0.5;
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    iter.g_val(0) = -0.5;
     constexpr double mu = 1e-4;
 
-    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(kp, 0, mu, config);
+    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(
+        iter, prob, 0, mu, config);
 
     const double w_eff = detail::barrier_floor(config);
-    EXPECT_TRUE(detail::active_l2_soft_constraint<SoftModel>(kp, 0));
-    EXPECT_TRUE(std::isfinite(kp.s(0)));
-    EXPECT_TRUE(std::isfinite(kp.lam(0)));
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-12);
-    EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.lam(0) / w_eff, 0.0, 1e-8);
+    EXPECT_TRUE(detail::active_l2_soft_constraint<SoftModel>(prob, 0));
+    EXPECT_TRUE(std::isfinite(iter.s(0)));
+    EXPECT_TRUE(std::isfinite(iter.lam(0)));
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-12);
+    EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.lam(0) / w_eff, 0.0, 1e-8);
 }
 
 TEST(SoftConstraintTest, MixedL1L2WithTinyInactiveL1UsesL2Path)
@@ -857,22 +909,22 @@ TEST(SoftConstraintTest, MixedL1L2WithTinyInactiveL1UsesL2Path)
     SolverConfig config;
     SoftModel::set_l1_l2(detail::barrier_floor(config), 3.0);
 
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.g_val(0) = -0.5;
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    iter.g_val(0) = -0.5;
     constexpr double mu = 1e-4;
 
-    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(kp, 0, mu, config);
+    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(
+        iter, prob, 0, mu, config);
 
-    EXPECT_FALSE(detail::active_l1_soft_constraint<SoftModel>(kp, 0, config));
-    EXPECT_TRUE(detail::active_l2_soft_constraint<SoftModel>(kp, 0));
-    EXPECT_TRUE(std::isfinite(kp.s(0)));
-    EXPECT_TRUE(std::isfinite(kp.lam(0)));
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-12);
-    EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.lam(0) / SoftModel::l2_weights[0], 0.0, 1e-12);
+    EXPECT_FALSE(detail::active_l1_soft_constraint<SoftModel>(prob, 0, config));
+    EXPECT_TRUE(detail::active_l2_soft_constraint<SoftModel>(prob, 0));
+    EXPECT_TRUE(std::isfinite(iter.s(0)));
+    EXPECT_TRUE(std::isfinite(iter.lam(0)));
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-12);
+    EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.lam(0) / SoftModel::l2_weights[0], 0.0, 1e-12);
 }
 
 TEST(SoftConstraintTest, MixedL1L2WithTinyPositiveL2StillUsesMixedPath)
@@ -880,27 +932,27 @@ TEST(SoftConstraintTest, MixedL1L2WithTinyPositiveL2StillUsesMixedPath)
     SolverConfig config;
     SoftModel::set_l1_l2(2.0, 0.5 * detail::barrier_floor(config));
 
-    using Knot = KnotPoint<double, SoftModel::NX, SoftModel::NU, SoftModel::NC, SoftModel::NP>;
-    Knot kp;
-    kp.set_zero();
-    kp.g_val(0) = -0.5;
+    StageIterate<double, SoftModel::NX, SoftModel::NU, SoftModel::NC> iter;
+    StageProblemData<double, SoftModel::NC, SoftModel::NP> prob;
+    iter.g_val(0) = -0.5;
     constexpr double mu = 1e-4;
 
-    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(kp, 0, mu, config);
+    detail::InitializationKernel::initialize_constraint_primal_dual<SoftModel>(
+        iter, prob, 0, mu, config);
 
     const double soft_dual
-        = SoftModel::l1_weights[0] + SoftModel::l2_weights[0] * kp.soft_s(0) - kp.lam(0);
-    EXPECT_TRUE(detail::active_mixed_l1_l2_soft_constraint<SoftModel>(kp, 0, config));
-    EXPECT_TRUE(std::isfinite(kp.s(0)));
-    EXPECT_TRUE(std::isfinite(kp.lam(0)));
-    EXPECT_TRUE(std::isfinite(kp.soft_s(0)));
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_GT(kp.soft_s(0), 0.0);
+        = SoftModel::l1_weights[0] + SoftModel::l2_weights[0] * iter.soft_s(0) - iter.lam(0);
+    EXPECT_TRUE(detail::active_mixed_l1_l2_soft_constraint<SoftModel>(prob, 0, config));
+    EXPECT_TRUE(std::isfinite(iter.s(0)));
+    EXPECT_TRUE(std::isfinite(iter.lam(0)));
+    EXPECT_TRUE(std::isfinite(iter.soft_s(0)));
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_GT(iter.soft_s(0), 0.0);
     EXPECT_GT(soft_dual, detail::l1_soft_dual_floor(SoftModel::l1_weights[0], config));
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-12);
-    EXPECT_NEAR(kp.soft_s(0) * soft_dual, mu, 1e-12);
-    EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.soft_s(0), 0.0, 1e-12);
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-12);
+    EXPECT_NEAR(iter.soft_s(0) * soft_dual, mu, 1e-12);
+    EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.soft_s(0), 0.0, 1e-12);
 }
 
 // ==========================================
@@ -949,10 +1001,10 @@ struct InterfaceModel {
     }
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(l1_weights[0]);
-        kp.l2_weight(0) = T(l2_weights[0]);
+        prob.l1_weight(0) = T(l1_weights[0]);
+        prob.l2_weight(0) = T(l2_weights[0]);
     }
 
     template <typename T>
@@ -963,46 +1015,67 @@ struct InterfaceModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
+        const T diff = iter.x(0) - T(10.0);
+        iter.cost_unscaled = diff * diff + T(1e-4) * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        // Constraint: x <= 5.0
-        kp.g_val(0) = kp.x(0) - 5.0;
-        kp.C(0, 0) = 1.0;
-        kp.D(0, 0) = 0.0;
-    }
-
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        T diff = kp.x(0) - 10.0; // Target x = 10
-        kp.cost = diff * diff + 1e-4 * kp.u(0) * kp.u(0);
-        kp.q(0) = 2 * diff;
-        kp.r(0) = 2e-4 * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2e-4;
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_exact(kp);
-    }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_exact(kp);
-    }
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        const T diff = iter.x(0) - T(10.0);
+        iter.cost_unscaled = diff * diff;
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T diff = iter.x(0) - T(10.0);
+        lin.q(0) = T(2.0) * diff;
+        lin.r(0) = T(2e-4) * iter.u(0);
+        lin.Q(0, 0) = T(2.0);
+        lin.R(0, 0) = T(2e-4);
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D(0, 0) = T(0.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T diff = iter.x(0) - T(10.0);
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * diff;
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D.setZero();
     }
 };
 
@@ -1021,9 +1094,6 @@ struct ManualL1Model {
     static const int NC = 2; // [g-slk, -slk]
     static const int NP = 0;
 
-    static constexpr std::array<double, NC> constraint_weights = { 0.0, 0.0 };
-    static constexpr std::array<int, NC> constraint_types = { 0, 0 };
-
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u", "slk" };
     static constexpr std::array<const char*, NP> param_names = {};
@@ -1038,67 +1108,80 @@ struct ManualL1Model {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-        kp.B(0, 1) = 0.0;
+        const T diff = iter.x(0) - T(10.0);
+        const T slk = iter.u(1);
+        constexpr T w = T(1.0);
+        iter.cost_unscaled = diff * diff + T(1e-4) * iter.u(0) * iter.u(0) + w * slk;
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0) - slk;
+        iter.g_unscaled(1) = -slk;
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        T x = kp.x(0);
-        T slk = kp.u(1);
-
-        // 1. x - 5 - slk <= 0
-        kp.g_val(0) = x - 5.0 - slk;
-        kp.C(0, 0) = 1.0;
-        kp.D(0, 0) = 0.0;
-        kp.D(0, 1) = -1.0;
-
-        // 2. -slk <= 0 (Non-negative slack)
-        kp.g_val(1) = -slk;
-        kp.C(1, 0) = 0.0;
-        kp.D(1, 0) = 0.0;
-        kp.D(1, 1) = -1.0;
-    }
-
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        T diff = kp.x(0) - 10.0;
-        T slk = kp.u(1);
-        double w = 1.0; // Fixed L1 Weight
-
-        // Cost: (x-10)^2 + w*slk
-        kp.cost = diff * diff + 1e-4 * kp.u(0) * kp.u(0) + w * slk;
-
-        kp.q(0) = 2 * diff;
-        kp.r(0) = 2e-4 * kp.u(0);
-        kp.r(1) = w; // Gradient w.r.t slk is constant w
-
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2e-4;
-        kp.R(1, 1) = 0.0; // Linear cost -> 0 Hessian
-        kp.R(0, 1) = 0.0;
-        kp.R(1, 0) = 0.0;
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_exact(kp);
-    }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_exact(kp);
-    }
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        const T diff = iter.x(0) - T(10.0);
+        iter.cost_unscaled = diff * diff;
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0);
+        iter.g_unscaled(1) = T(0.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+        lin.B(0, 1) = T(0.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T diff = iter.x(0) - T(10.0);
+        constexpr T w = T(1.0);
+        lin.q(0) = T(2.0) * diff;
+        lin.r(0) = T(2e-4) * iter.u(0);
+        lin.r(1) = w;
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.R(0, 0) = T(2e-4);
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.C(1, 0) = T(0.0);
+        lin.D(0, 0) = T(0.0);
+        lin.D(0, 1) = T(-1.0);
+        lin.D(1, 0) = T(0.0);
+        lin.D(1, 1) = T(-1.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T diff = iter.x(0) - T(10.0);
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * diff;
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.C(1, 0) = T(0.0);
+        lin.D.setZero();
     }
 };
 
@@ -1112,8 +1195,6 @@ struct ManualL2Model {
     static const int NC = 1;
     static const int NP = 0;
 
-    static constexpr std::array<double, NC> constraint_weights = { 0.0 };
-    static constexpr std::array<int, NC> constraint_types = { 0 };
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u", "slk" };
     static constexpr std::array<const char*, NP> param_names = {};
@@ -1128,60 +1209,76 @@ struct ManualL2Model {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-        kp.B(0, 1) = 0.0;
+        const T diff = iter.x(0) - T(10.0);
+        const T slk = iter.u(1);
+        constexpr T w = T(1.0);
+        iter.cost_unscaled = diff * diff + T(1e-4) * iter.u(0) * iter.u(0) + T(0.5) * w * slk * slk;
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0) - slk;
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        T x = kp.x(0);
-        T slk = kp.u(1);
-        // x - 5 - slk <= 0
-        kp.g_val(0) = x - 5.0 - slk;
-        kp.C(0, 0) = 1.0;
-        kp.D(0, 0) = 0.0;
-        kp.D(0, 1) = -1.0;
-    }
-
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        T diff = kp.x(0) - 10.0;
-        T slk = kp.u(1);
-        double w = 1.0; // Fixed L2 Weight
-
-        // Cost: 0.5 * w * slk^2 (Matches MiniSolver Interface L2 formulation)
-        kp.cost = diff * diff + 1e-4 * kp.u(0) * kp.u(0) + 0.5 * w * slk * slk;
-
-        kp.q(0) = 2 * diff;
-        kp.r(0) = 2e-4 * kp.u(0);
-        kp.r(1) = w * slk;
-
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2e-4;
-        kp.R(1, 1) = w;
-        kp.R(0, 1) = 0.0;
-        kp.R(1, 0) = 0.0;
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_exact(kp);
-    }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_exact(kp);
-    }
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        const T diff = iter.x(0) - T(10.0);
+        iter.cost_unscaled = diff * diff;
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+        lin.B(0, 1) = T(0.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T diff = iter.x(0) - T(10.0);
+        const T slk = iter.u(1);
+        constexpr T w = T(1.0);
+        lin.q(0) = T(2.0) * diff;
+        lin.r(0) = T(2e-4) * iter.u(0);
+        lin.r(1) = w * slk;
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.R(0, 0) = T(2e-4);
+        lin.R(1, 1) = w;
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D(0, 0) = T(0.0);
+        lin.D(0, 1) = T(-1.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T diff = iter.x(0) - T(10.0);
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * diff;
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D.setZero();
     }
 };
 
@@ -1195,9 +1292,6 @@ struct ManualMixedL1L2Model {
     static const int NC = 2; // [g-slk, -slk]
     static const int NP = 0;
 
-    static constexpr std::array<double, NC> constraint_weights = { 0.0, 0.0 };
-    static constexpr std::array<int, NC> constraint_types = { 0, 0 };
-
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u", "slk" };
     static constexpr std::array<const char*, NP> param_names = {};
@@ -1212,65 +1306,85 @@ struct ManualMixedL1L2Model {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-        kp.B(0, 1) = 0.0;
+        const T diff = iter.x(0) - T(10.0);
+        const T slk = iter.u(1);
+        constexpr T w1 = T(1.0);
+        constexpr T w2 = T(2.0);
+        iter.cost_unscaled
+            = diff * diff + T(1e-4) * iter.u(0) * iter.u(0) + w1 * slk + T(0.5) * w2 * slk * slk;
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0) - slk;
+        iter.g_unscaled(1) = -slk;
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        const T x = kp.x(0);
-        const T slk = kp.u(1);
-
-        kp.g_val(0) = x - 5.0 - slk;
-        kp.C(0, 0) = 1.0;
-        kp.D(0, 0) = 0.0;
-        kp.D(0, 1) = -1.0;
-
-        kp.g_val(1) = -slk;
-        kp.C(1, 0) = 0.0;
-        kp.D(1, 0) = 0.0;
-        kp.D(1, 1) = -1.0;
-    }
-
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        const T diff = kp.x(0) - 10.0;
-        const T slk = kp.u(1);
-        constexpr double w1 = 1.0;
-        constexpr double w2 = 2.0;
-
-        kp.cost = diff * diff + 1e-4 * kp.u(0) * kp.u(0) + w1 * slk + 0.5 * w2 * slk * slk;
-
-        kp.q(0) = 2 * diff;
-        kp.r(0) = 2e-4 * kp.u(0);
-        kp.r(1) = w1 + w2 * slk;
-
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2e-4;
-        kp.R(1, 1) = w2;
-        kp.R(0, 1) = 0.0;
-        kp.R(1, 0) = 0.0;
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_exact(kp);
-    }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_exact(kp);
-    }
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        const T diff = iter.x(0) - T(10.0);
+        iter.cost_unscaled = diff * diff;
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0);
+        iter.g_unscaled(1) = T(0.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+        lin.B(0, 1) = T(0.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T diff = iter.x(0) - T(10.0);
+        const T slk = iter.u(1);
+        constexpr T w1 = T(1.0);
+        constexpr T w2 = T(2.0);
+        lin.q(0) = T(2.0) * diff;
+        lin.r(0) = T(2e-4) * iter.u(0);
+        lin.r(1) = w1 + w2 * slk;
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.R(0, 0) = T(2e-4);
+        lin.R(1, 1) = w2;
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.C(1, 0) = T(0.0);
+        lin.D(0, 0) = T(0.0);
+        lin.D(0, 1) = T(-1.0);
+        lin.D(1, 0) = T(0.0);
+        lin.D(1, 1) = T(-1.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T diff = iter.x(0) - T(10.0);
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * diff;
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.C(1, 0) = T(0.0);
+        lin.D.setZero();
     }
 };
 

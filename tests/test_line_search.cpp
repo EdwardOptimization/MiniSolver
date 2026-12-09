@@ -17,25 +17,31 @@
 
 using namespace minisolver;
 
+template <typename StrategyT> struct StrategyArrays;
+template <template <typename, int> class Strat, typename M, int K>
+struct StrategyArrays<Strat<M, K>> {
+    using LinArray = typename LineSearchStrategy<M, K>::LinArray;
+    using DirArray = typename LineSearchStrategy<M, K>::DirArray;
+};
+
 // =============================================================================
 // Mock Linear Solver (shared by Filter and Merit tests)
 // =============================================================================
-class MockLinearSolver
-    : public LinearSolver<Trajectory<KnotPoint<double, 4, 2, 5, 13>, 10>::TrajArray> {
+class MockLinearSolver : public LinearSolver<4, 2, 5, 13, 10> {
 public:
-    using TrajArray = Trajectory<KnotPoint<double, 4, 2, 5, 13>, 10>::TrajArray;
-
-    LinearSolveResult solve(TrajArray& traj, int N, double /*mu*/, double /*reg*/,
+    LinearSolveResult solve(const IterArray& traj, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, DirArray& dir_out, int N, double /*mu*/, double /*reg*/,
         InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+        const DirArray* /*affine_dir*/ = nullptr) override
     {
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx = -0.1 * traj[k].x;
-            traj[k].du.setZero();
-            traj[k].ds.setZero();
-            traj[k].dlam.setZero();
+            dir_out[k].dx = -0.1 * traj[k].x;
+            dir_out[k].du.setZero();
+            dir_out[k].ds.setZero();
+            dir_out[k].dlam.setZero();
+            dir_out[k].dsoft_s.setZero();
         }
-        return true;
+        return { true };
     }
 };
 
@@ -60,8 +66,6 @@ struct BasicFilterAcceptanceModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
@@ -73,46 +77,68 @@ struct BasicFilterAcceptanceModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.cost = kp.x(0) * kp.x(0);
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.r.setZero();
-        kp.Q(0, 0) = 2.0;
-        kp.R.setZero();
-        kp.H.setZero();
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>&) { }
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+    }
 };
 
-class BasicFilterLinearSolver
-    : public LinearSolver<Trajectory<KnotPoint<double, 1, 1, 0, 0>, 2>::TrajArray> {
+class BasicFilterLinearSolver : public LinearSolver<1, 1, 0, 0, 2> {
 public:
-    using TrajArray = Trajectory<KnotPoint<double, 1, 1, 0, 0>, 2>::TrajArray;
-
-    LinearSolveResult solve(TrajArray& traj, int N, double /*mu*/, double /*reg*/,
+    LinearSolveResult solve(const IterArray& traj, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, DirArray& dir_out, int N, double /*mu*/, double /*reg*/,
         InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+        const DirArray* /*affine_dir*/ = nullptr) override
     {
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx = -0.1 * traj[k].x;
-            traj[k].du.setZero();
+            dir_out[k].dx = -0.1 * traj[k].x;
+            dir_out[k].du.setZero();
         }
-        return true;
+        return { true };
     }
 };
 
@@ -132,20 +158,24 @@ TEST(LineSearchTest, FilterAcceptance)
     Strategy ls;
     BasicFilterLinearSolver linear_solver;
 
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, MAX_N> trajectory(N);
-    std::array<double, MAX_N> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, MAX_N> trajectory(N);
+    ProblemData<double, 0, 0, MAX_N> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     for (int k = 0; k <= N; ++k) {
         trajectory.active()[k].set_zero();
         trajectory.active()[k].x.fill(10.0);
-        Model::compute_dynamics(trajectory.active()[k], config.integrator, 0.0);
-        Model::compute_cost_gn(trajectory.active()[k]);
+        detail::evaluate_model_stage_raw<Model>(
+            trajectory.active()[k], problem[k], config, 0.0, active_lin[k], k == N);
     }
 
-    linear_solver.solve(trajectory.active(), N, 0.1, 1e-6, InertiaStrategy::REGULARIZATION, config);
+    linear_solver.solve(trajectory.active(), problem.stages, active_lin, dir, N, 0.1, 1e-6,
+        InertiaStrategy::REGULARIZATION, config);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.1, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
     const double alpha = result.alpha;
 
     EXPECT_GT(alpha, 0.0);
@@ -156,31 +186,38 @@ TEST(LineSearchTest, FilterAcceptance)
 
 TEST(LineSearchTest, FractionToBoundaryProtectsMixedSoftInterior)
 {
-    using Knot = KnotPoint<double, MixedBoundaryModel::NX, MixedBoundaryModel::NU,
-        MixedBoundaryModel::NC, MixedBoundaryModel::NP>;
-    std::array<Knot, 1> traj;
+    std::array<StageIterate<double, MixedBoundaryModel::NX, MixedBoundaryModel::NU,
+                   MixedBoundaryModel::NC>,
+        1>
+        traj;
+    std::array<StageProblemData<double, MixedBoundaryModel::NC, MixedBoundaryModel::NP>, 1> prob;
+    std::array<StageDirection<double, MixedBoundaryModel::NX, MixedBoundaryModel::NU,
+                   MixedBoundaryModel::NC>,
+        1>
+        dir;
     SolverConfig config;
     config.min_barrier_slack = 1e-12;
     constexpr double tau = 0.995;
 
     traj[0].set_zero();
+    prob[0].set_zero();
+    dir[0].set_zero();
     traj[0].s(0) = 1.0;
     traj[0].lam(0) = 0.5;
     traj[0].soft_s(0) = 0.4;
-    traj[0].l1_weight(0) = 2.0;
-    traj[0].l2_weight(0) = 3.0;
-    traj[0].dsoft_s(0) = -10.0;
+    prob[0].l1_weight(0) = 2.0;
+    prob[0].l2_weight(0) = 3.0;
+    dir[0].dsoft_s(0) = -10.0;
 
-    double alpha
-        = fraction_to_boundary_rule<decltype(traj), MixedBoundaryModel>(traj, 0, tau, config);
+    double alpha = fraction_to_boundary_rule<MixedBoundaryModel>(traj, prob, dir, 0, tau, config);
     EXPECT_NEAR(alpha, tau * 0.4 / 10.0, 1e-15);
 
-    traj[0].dsoft_s(0) = 0.0;
-    traj[0].dlam(0) = 10.0;
-    const double soft_dual = detail::l1_soft_dual_gap<MixedBoundaryModel>(traj[0], 0)
-        - detail::l1_soft_dual_floor(traj[0].l1_weight(0), config);
+    dir[0].dsoft_s(0) = 0.0;
+    dir[0].dlam(0) = 10.0;
+    const double soft_dual = detail::l1_soft_dual_gap<MixedBoundaryModel>(traj[0], prob[0], 0)
+        - detail::l1_soft_dual_floor(prob[0].l1_weight(0), config);
 
-    alpha = fraction_to_boundary_rule<decltype(traj), MixedBoundaryModel>(traj, 0, tau, config);
+    alpha = fraction_to_boundary_rule<MixedBoundaryModel>(traj, prob, dir, 0, tau, config);
     EXPECT_NEAR(alpha, tau * soft_dual / 10.0, 1e-15);
 }
 
@@ -196,8 +233,6 @@ struct MeritModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = { 0.0 };
-    static constexpr std::array<int, NC> constraint_types = { 0 };
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
@@ -207,44 +242,64 @@ struct MeritModel {
     }
 
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-        kp.cost = 0.0;
-        kp.Q.setZero();
-        kp.R.setIdentity();
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.g_val(0) = pow(kp.x(0), 4) - 1.0;
-        kp.C(0, 0) = 4 * pow(kp.x(0), 3);
-        kp.D.setZero();
+        iter.cost_unscaled = T(0.0);
+        iter.cost = T(0.0);
+        iter.g_unscaled(0) = std::pow(iter.x(0), 4) - T(1.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute(kp, IntegratorType::EULER_EXPLICIT, 0.1);
-    }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute(kp, IntegratorType::EULER_EXPLICIT, 0.1);
-    }
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        compute(kp, type, dt);
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
     }
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute(kp, IntegratorType::EULER_EXPLICIT, 0.1);
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setIdentity();
+        lin.H.setZero();
+        lin.C(0, 0) = T(4.0) * std::pow(iter.x(0), 3);
+        lin.D.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(4.0) * std::pow(iter.x(0), 3);
+        lin.D.setZero();
     }
 };
 
 // =============================================================================
 // Rollout Line Search Model (linear dynamics, no constraints)
-// Used to verify enable_line_search_rollout produces a rollout-consistent state
-// trajectory (x propagated from x0 using the candidate controls).
 // =============================================================================
 struct RolloutLineSearchModel {
     static const int NX = 1;
@@ -255,8 +310,6 @@ struct RolloutLineSearchModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
@@ -268,32 +321,54 @@ struct RolloutLineSearchModel {
     }
 
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-        kp.cost = kp.x(0) * kp.x(0) + kp.u(0) * kp.u(0);
-        kp.Q.setZero();
-        kp.R.setIdentity();
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.r(0) = 2.0 * kp.u(0);
+        iter.cost_unscaled = iter.x(0) * iter.x(0) + iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute(kp, IntegratorType::EULER_EXPLICIT, 0.1);
-    }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute(kp, IntegratorType::EULER_EXPLICIT, 0.1);
-    }
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        compute(kp, type, dt);
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
+        iter.f_resid.setZero();
     }
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& /*kp*/) { }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r(0) = T(2.0) * iter.u(0);
+        lin.Q.setZero();
+        lin.R.setIdentity();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
+    }
 };
 
 struct MeritAnalyticDphiModel {
@@ -307,8 +382,6 @@ struct MeritAnalyticDphiModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
@@ -320,31 +393,50 @@ struct MeritAnalyticDphiModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
-    {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
         ++cost_evaluations;
-        kp.cost = kp.x(0) * kp.x(0);
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.r.setZero();
-        kp.Q(0, 0) = 2.0;
-        kp.R.setZero();
-        kp.H.setZero();
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        compute_cost_gn(kp);
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>&) { }
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
+    }
 };
 
 struct MeritOverflowDphiModel {
@@ -356,8 +448,6 @@ struct MeritOverflowDphiModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
@@ -369,30 +459,49 @@ struct MeritOverflowDphiModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = T(1);
-        kp.B(0, 0) = T(dt);
+        iter.cost_unscaled = T(0);
+        iter.cost = T(0);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.cost = T(0);
-        kp.q(0) = std::numeric_limits<T>::max();
-        kp.r.setZero();
-        kp.Q.setZero();
-        kp.R.setZero();
-        kp.H.setZero();
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.A(0, 0) = T(1);
+        lin.B(0, 0) = T(dt);
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>&) { }
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = std::numeric_limits<T>::max();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
+    }
 };
 
 struct MeritOverflowPhiModel {
@@ -404,8 +513,6 @@ struct MeritOverflowPhiModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
@@ -417,30 +524,50 @@ struct MeritOverflowPhiModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = T(1);
-        kp.B(0, 0) = T(dt);
+        iter.cost_unscaled
+            = (iter.x(0) > T(0.5)) ? std::numeric_limits<T>::infinity() : iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.cost = (kp.x(0) > T(0.5)) ? std::numeric_limits<T>::infinity() : kp.x(0) * kp.x(0);
-        kp.q(0) = T(0);
-        kp.r.setZero();
-        kp.Q.setZero();
-        kp.R.setZero();
-        kp.H.setZero();
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.A(0, 0) = T(1);
+        lin.B(0, 0) = T(dt);
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>&) { }
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = T(0);
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
+    }
 };
 
 struct FilterThetaMaxModel {
@@ -452,8 +579,6 @@ struct FilterThetaMaxModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = { 0.0 };
-    static constexpr std::array<int, NC> constraint_types = { 0 };
 
     template <typename T>
     static MSVec<T, NX> integrate(
@@ -463,33 +588,53 @@ struct FilterThetaMaxModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        iter.cost_unscaled = (iter.x(0) < T(0)) ? T(100) : T(0);
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.cost = (kp.x(0) < T(0)) ? T(100) : T(0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setZero();
-        kp.R.setZero();
-        kp.H.setZero();
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double /*dt*/,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.g_val(0) = kp.x(0);
-        kp.C(0, 0) = 1.0;
-        kp.D.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -502,8 +647,6 @@ struct FilterSwitchingModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = { 0.0 };
-    static constexpr std::array<int, NC> constraint_types = { 0 };
 
     template <typename T>
     static MSVec<T, NX> integrate(
@@ -513,34 +656,54 @@ struct FilterSwitchingModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        iter.cost_unscaled = static_cast<T>(100.0) - static_cast<T>(100.0) * iter.x(0)
+            + static_cast<T>(99.999) * iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = T(0.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.cost = static_cast<T>(100.0) - static_cast<T>(100.0) * kp.x(0)
-            + static_cast<T>(99.999) * kp.x(0) * kp.x(0);
-        kp.q(0) = static_cast<T>(-100.0) + static_cast<T>(199.998) * kp.x(0);
-        kp.r.setZero();
-        kp.Q(0, 0) = static_cast<T>(199.998);
-        kp.R.setZero();
-        kp.H.setZero();
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double /*dt*/,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.g_val(0) = 0.0;
-        kp.C.setZero();
-        kp.D.setZero();
+        lin.q(0) = static_cast<T>(-100.0) + static_cast<T>(199.998) * iter.x(0);
+        lin.r.setZero();
+        lin.Q(0, 0) = static_cast<T>(199.998);
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C.setZero();
+        lin.D.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -559,10 +722,10 @@ struct L2ResidualFilterModel {
     static constexpr bool any_l2_constraints = true;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(0);
-        kp.l2_weight(0) = T(1);
+        prob.l1_weight(0) = T(0);
+        prob.l2_weight(0) = T(1);
     }
 
     template <typename T>
@@ -575,33 +738,59 @@ struct L2ResidualFilterModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
+        iter.cost_unscaled = T(0.0);
+        iter.cost = T(0.0);
+        iter.g_unscaled(0) = iter.x(0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.g_val(0) = kp.x(0);
-        kp.C(0, 0) = 1.0;
-        kp.D(0, 0) = 0.0;
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = 0.0;
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setZero();
-        kp.R.setIdentity();
-        kp.H.setZero();
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
     }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setIdentity();
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D(0, 0) = T(0.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D(0, 0) = T(0.0);
     }
 };
 
@@ -614,8 +803,6 @@ struct SocHardResidualModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = { 0.0 };
-    static constexpr std::array<int, NC> constraint_types = { 0 };
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& /*u*/,
@@ -625,59 +812,108 @@ struct SocHardResidualModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double /*dt*/)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0);
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = 0.0;
+        iter.cost_unscaled = T(0.0);
+        iter.cost = T(0.0);
+        iter.g_unscaled(0) = T(0.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.g_val(0) = 0.0;
-        kp.C(0, 0) = 0.0;
-        kp.D(0, 0) = 0.0;
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double /*dt*/,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = 0.0;
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setZero();
-        kp.R.setIdentity();
-        kp.H.setZero();
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(0.0);
     }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setIdentity();
+        lin.H.setZero();
+        lin.C(0, 0) = T(0.0);
+        lin.D(0, 0) = T(0.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(0.0);
+        lin.D(0, 0) = T(0.0);
     }
 };
 
 struct SocOverrideResidualModel : public SocHardResidualModel {
     template <typename T>
-    static void compute_soc_constraints(
-        const KnotPoint<T, NX, NU, NC, NP>& /*active_kp*/, KnotPoint<T, NX, NU, NC, NP>& trial_kp)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        trial_kp.g_val(0) = 7.0;
+        iter.cost_unscaled = T(0.0);
+        iter.cost = T(0.0);
+        iter.g_unscaled(0) = T(-0.5);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+    }
+
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
+    {
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
+    }
+
+    template <typename T>
+    static void compute_soc_constraints(const StageIterate<T, NX, NU, NC>& /*active_iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageIterate<T, NX, NU, NC>& trial_iter)
+    {
+        trial_iter.g_val(0) = T(7.0);
     }
 };
 
 struct FilterSocNonFiniteMetricsModel : public SocHardResidualModel {
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.cost = (kp.s(0) < T(1.0)) ? std::numeric_limits<T>::infinity() : T(0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setZero();
-        kp.R.setIdentity();
-        kp.H.setZero();
+        iter.cost_unscaled = (iter.s(0) < T(1.0)) ? std::numeric_limits<T>::infinity() : T(0);
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = T(0.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        compute_cost_gn(kp);
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
     }
 };
 
@@ -690,8 +926,6 @@ struct TrueResidualLineSearchModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = { 0.0 };
-    static constexpr std::array<int, NC> constraint_types = { 0 };
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& /*u*/,
@@ -701,117 +935,132 @@ struct TrueResidualLineSearchModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double /*dt*/)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0);
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = 0.0;
+        iter.cost_unscaled = T(0.0);
+        iter.cost = T(0.0);
+        iter.g_val(0) = T(100.0); // QP residual intentionally disagrees with true residual.
+        iter.g_unscaled(0) = iter.x(0);
+        iter.g_true(0) = iter.x(0);
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.g_val(0) = 100.0; // QP residual intentionally disagrees with true residual.
-        kp.C(0, 0) = 0.0;
-        kp.D(0, 0) = 0.0;
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_true_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double /*dt*/,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.g_true(0) = kp.x(0);
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(0.0);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = 0.0;
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setZero();
-        kp.R.setIdentity();
-        kp.H.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setIdentity();
+        lin.H.setZero();
+        lin.C(0, 0) = T(0.0);
+        lin.D(0, 0) = T(0.0);
     }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(0.0);
+        lin.D(0, 0) = T(0.0);
     }
 };
 
-class RolloutStubLinearSolver
-    : public LinearSolver<Trajectory<KnotPoint<double, 1, 1, 0, 0>, 2>::TrajArray> {
+class RolloutStubLinearSolver : public LinearSolver<1, 1, 0, 0, 2> {
 public:
-    using TrajArray = Trajectory<KnotPoint<double, 1, 1, 0, 0>, 2>::TrajArray;
-    LinearSolveResult solve(TrajArray& /*traj*/, int /*N*/, double /*mu*/, double /*reg*/,
+    LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/, double /*reg*/,
         InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+        const DirArray* /*affine_dir*/ = nullptr) override
     {
-        return true;
+        return { true };
     }
 };
 
-template <typename TrajArray>
-class OverflowDphiRiccatiSolver : public RiccatiSolver<TrajArray, MeritOverflowDphiModel> {
+class OverflowDphiRiccatiSolver : public RiccatiSolver<MeritOverflowDphiModel, 2> {
 public:
-    LinearSolveResult solve(TrajArray& traj, int N, double /*mu*/, double /*reg*/,
+    LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, DirArray& dir_out, int N, double /*mu*/, double /*reg*/,
         InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+        const DirArray* /*affine_dir*/ = nullptr) override
     {
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx(0) = 2.0;
-            if (k < N) {
-                traj[k].du.setZero();
-            }
-            traj[k].r_bar.setOnes();
+            dir_out[k].set_zero();
+            dir_out[k].dx(0) = 2.0;
         }
-        return true;
+        return { true };
     }
 };
 
-class L2ResidualStubLinearSolver
-    : public LinearSolver<Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1>::TrajArray> {
+class L2ResidualStubLinearSolver : public LinearSolver<1, 1, 1, 0, 1> {
 public:
-    using TrajArray = Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1>::TrajArray;
-    LinearSolveResult solve(TrajArray& /*traj*/, int /*N*/, double /*mu*/, double /*reg*/,
+    LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/, double /*reg*/,
         InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+        const DirArray* /*affine_dir*/ = nullptr) override
     {
-        return true;
+        return { true };
     }
 };
 
-class SocCaptureLinearSolver
-    : public LinearSolver<Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1>::TrajArray> {
+class SocCaptureLinearSolver : public LinearSolver<1, 1, 1, 0, 1> {
 public:
-    using TrajArray = Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1>::TrajArray;
-
     bool called = false;
     double correction_ds = 0.0;
     double observed_soc_base_s = 0.0;
     double observed_trial_s = 0.0;
     double observed_soc_rhs_g = 0.0;
 
-    LinearSolveResult solve(TrajArray& /*traj*/, int /*N*/, double /*mu*/, double /*reg*/,
+    LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/, double /*reg*/,
         InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+        const DirArray* /*affine_dir*/ = nullptr) override
     {
-        return true;
+        return { true };
     }
 
-    LinearSolveResult solve_soc(TrajArray& traj, const TrajArray& soc_rhs_traj, int N,
+    LinearSolveResult solve_soc(const IterArray& barrier_traj, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, const IterArray& soc_rhs_traj, DirArray& dir_out, int N,
         double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
         const SolverConfig& /*config*/) override
     {
         called = true;
-        observed_soc_base_s = traj[0].s(0);
+        observed_soc_base_s = barrier_traj[0].s(0);
         observed_trial_s = soc_rhs_traj[0].s(0);
         observed_soc_rhs_g = soc_rhs_traj[0].g_val(0);
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx.setZero();
-            traj[k].du.setZero();
-            traj[k].ds(0) = correction_ds;
-            traj[k].dlam.setZero();
-            traj[k].dsoft_s.setZero();
+            dir_out[k].dx.setZero();
+            dir_out[k].du.setZero();
+            dir_out[k].ds(0) = correction_ds;
+            dir_out[k].dlam.setZero();
+            dir_out[k].dsoft_s.setZero();
         }
-        return true;
+        return { true };
     }
 };
 
@@ -853,11 +1102,14 @@ TEST(LineSearchTest, FilterRejectsPureL2KktResidualIncrease)
     config.enable_soc = false;
 
     using Model = L2ResidualFilterModel;
-    FilterLineSearch<Model, 1> ls;
+    using Strategy = FilterLineSearch<Model, 1>;
+    Strategy ls;
     L2ResidualStubLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
@@ -865,14 +1117,14 @@ TEST(LineSearchTest, FilterRejectsPureL2KktResidualIncrease)
     active[0].u(0) = 0.0;
     active[0].s(0) = 1.0;
     active[0].lam(0) = 1.0; // L2 residual g+s-lam/w is initially zero.
-    active[0].ds(0) = 0.1; // Increases g+s and therefore L2 KKT residual.
-    active[0].dlam(0) = 0.0;
-    Model::compute_dynamics(active[0], config.integrator, 0.0);
-    Model::update_soft_constraint_weights(active[0]);
-    Model::compute_constraints(active[0]);
-    Model::compute_cost_gn(active[0]);
+    dir[0].ds(0) = 0.1; // Increases g+s and therefore L2 KKT residual.
+    dir[0].dlam(0) = 0.0;
+    Model::update_soft_constraint_weights(problem[0]);
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.1, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
     const double alpha = result.alpha;
 
     EXPECT_DOUBLE_EQ(alpha, 0.0)
@@ -892,24 +1144,27 @@ TEST(LineSearchTest, FilterSocUsesCandidateSlackAsCorrectionBase)
     config.line_search_tau = 0.9;
 
     using Model = SocHardResidualModel;
-    FilterLineSearch<Model, 1> ls;
+    using Strategy = FilterLineSearch<Model, 1>;
+    Strategy ls;
     SocCaptureLinearSolver linear_solver;
     linear_solver.correction_ds = 0.0;
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].s(0) = 1.0;
     active[0].lam(0) = 1.0;
-    active[0].ds(0) = 0.2; // trial slack becomes 1.2, making the filter reject.
-    active[0].dlam(0) = 0.0;
-    Model::compute_dynamics(active[0], config.integrator, 0.0);
-    Model::compute_constraints(active[0]);
-    Model::compute_cost_gn(active[0]);
+    dir[0].ds(0) = 0.2; // trial slack becomes 1.2, making the filter reject.
+    dir[0].dlam(0) = 0.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1e-6, config);
 
     EXPECT_TRUE(result.soc_attempted);
     ASSERT_TRUE(linear_solver.called);
@@ -931,24 +1186,27 @@ TEST(LineSearchTest, FilterSocDampsCorrectionToStayInterior)
     config.line_search_tau = 0.5;
 
     using Model = SocHardResidualModel;
-    FilterLineSearch<Model, 1> ls;
+    using Strategy = FilterLineSearch<Model, 1>;
+    Strategy ls;
     SocCaptureLinearSolver linear_solver;
     linear_solver.correction_ds = -2.4; // Full SOC would move trial slack 1.2 to -1.2.
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].s(0) = 1.0;
     active[0].lam(0) = 1.0;
-    active[0].ds(0) = 0.2; // trial slack = 1.2, filter rejects before SOC.
-    active[0].dlam(0) = 0.0;
-    Model::compute_dynamics(active[0], config.integrator, 0.0);
-    Model::compute_constraints(active[0]);
-    Model::compute_cost_gn(active[0]);
+    dir[0].ds(0) = 0.2; // trial slack = 1.2, filter rejects before SOC.
+    dir[0].dlam(0) = 0.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1e-6, config);
     const double alpha = result.alpha;
 
     EXPECT_TRUE(result.soc_attempted);
@@ -973,23 +1231,26 @@ TEST(LineSearchTest, FilterSocUsesModelSocConstraintOverride)
     config.line_search_tau = 0.9;
 
     using Model = SocOverrideResidualModel;
-    FilterLineSearch<Model, 1> ls;
+    using Strategy = FilterLineSearch<Model, 1>;
+    Strategy ls;
     SocCaptureLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].s(0) = 1.0;
     active[0].lam(0) = 1.0;
-    active[0].ds(0) = 0.2;
-    active[0].dlam(0) = 0.0;
-    Model::compute_dynamics(active[0], config.integrator, 0.0);
-    Model::compute_constraints(active[0]);
-    Model::compute_cost_gn(active[0]);
+    dir[0].ds(0) = 0.2;
+    dir[0].dlam(0) = 0.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1e-6, config);
 
     EXPECT_TRUE(result.soc_attempted);
     ASSERT_TRUE(linear_solver.called);
@@ -1009,24 +1270,26 @@ TEST(LineSearchTest, FilterAcceptanceUsesTrueResidualNotQpResidual)
     config.line_search_tau = 0.9;
 
     using Model = TrueResidualLineSearchModel;
-    FilterLineSearch<Model, 1> ls;
+    using Strategy = FilterLineSearch<Model, 1>;
+    Strategy ls;
     SocCaptureLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].x(0) = 1.0;
-    active[0].dx(0) = -1.0;
+    dir[0].dx(0) = -1.0;
     active[0].s(0) = 1.0;
     active[0].lam(0) = 1.0;
-    Model::compute_dynamics(active[0], config.integrator, 0.0);
-    Model::compute_constraints(active[0]);
-    Model::compute_true_constraints(active[0]);
-    Model::compute_cost_gn(active[0]);
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1e-6, config);
     const double alpha = result.alpha;
 
     EXPECT_GT(alpha, 0.0)
@@ -1046,23 +1309,26 @@ TEST(LineSearchTest, FilterRejectsTrialAboveThetaMax)
     config.enable_soc = false;
 
     using Model = FilterThetaMaxModel;
-    FilterLineSearch<Model, 1> ls;
+    using Strategy = FilterLineSearch<Model, 1>;
+    Strategy ls;
     SocCaptureLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].x(0) = -1.0;
     active[0].s(0) = 1.0;
     active[0].lam(0) = 1.0;
-    active[0].dx(0) = 20000.0;
-    Model::compute_dynamics(active[0], config.integrator, 0.0);
-    Model::compute_constraints(active[0]);
-    Model::compute_cost_gn(active[0]);
+    dir[0].dx(0) = 20000.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1.0e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1.0e-6, config);
     const double alpha = result.alpha;
 
     EXPECT_EQ(alpha, 0.0)
@@ -1084,23 +1350,26 @@ TEST(LineSearchTest, FilterFTypeUsesArmijoAndDoesNotAugmentFilter)
     config.eta_suff_descent = 1e-4;
 
     using Model = FilterSwitchingModel;
-    FilterLineSearch<Model, 1> ls;
+    using Strategy = FilterLineSearch<Model, 1>;
+    Strategy ls;
     SocCaptureLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].x(0) = 0.0;
-    active[0].dx(0) = 1.0;
+    dir[0].dx(0) = 1.0;
     active[0].s(0) = 1e-8;
     active[0].lam(0) = 1.0;
-    Model::compute_dynamics(active[0], config.integrator, 0.0);
-    Model::compute_constraints(active[0]);
-    Model::compute_cost_gn(active[0]);
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1.0e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1.0e-6, config);
 
     EXPECT_GT(result.alpha, 0.0);
     EXPECT_LT(result.alpha, 1.0)
@@ -1120,23 +1389,26 @@ TEST(LineSearchTest, FilterHTypeAcceptanceStillAugmentsFilter)
     config.enable_soc = false;
 
     using Model = FilterSwitchingModel;
-    FilterLineSearch<Model, 1> ls;
+    using Strategy = FilterLineSearch<Model, 1>;
+    Strategy ls;
     SocCaptureLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].x(0) = 0.0;
-    active[0].dx(0) = 1.0;
+    dir[0].dx(0) = 1.0;
     active[0].s(0) = 1.0; // not near-feasible, so this is h-type.
     active[0].lam(0) = 1.0;
-    Model::compute_dynamics(active[0], config.integrator, 0.0);
-    Model::compute_constraints(active[0]);
-    Model::compute_cost_gn(active[0]);
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1.0e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1.0e-6, config);
 
     EXPECT_GT(result.alpha, 0.0);
     EXPECT_EQ(ls.filter_size(), 1u) << "Accepted h-type steps should still augment the filter.";
@@ -1152,19 +1424,24 @@ TEST(LineSearchTest, FilterNonFiniteInitialMetricsReturnsNumericalError)
     config.enable_soc = false;
 
     using Model = MeritOverflowPhiModel;
-    FilterLineSearch<Model, 2> ls;
+    using Strategy = FilterLineSearch<Model, 2>;
+    Strategy ls;
     RolloutStubLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, 2> trajectory(N);
-    std::array<double, 2> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, 2> trajectory(N);
+    ProblemData<double, 0, 0, 2> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].x(0) = 1.0;
-    active[0].dx(0) = -1.0;
-    Model::compute_cost_gn(active[0]);
+    dir[0].dx(0) = -1.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1.0e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1.0e-6, config);
 
     EXPECT_EQ(result.status, SolverStatus::NUMERICAL_ERROR)
         << "A non-finite initial filter theta/phi pair is not a valid acceptance baseline.";
@@ -1180,18 +1457,23 @@ TEST(LineSearchTest, FilterNonFiniteDphiReturnsNumericalError)
     config.enable_soc = false;
 
     using Model = MeritOverflowDphiModel;
-    FilterLineSearch<Model, 2> ls;
+    using Strategy = FilterLineSearch<Model, 2>;
+    Strategy ls;
     RolloutStubLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, 2> trajectory(N);
-    std::array<double, 2> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, 2> trajectory(N);
+    ProblemData<double, 0, 0, 2> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
-    active[0].dx(0) = 2.0;
-    Model::compute_cost_gn(active[0]);
+    dir[0].dx(0) = 2.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1.0e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1.0e-6, config);
 
     EXPECT_EQ(result.status, SolverStatus::NUMERICAL_ERROR)
         << "A non-finite filter directional derivative must surface as numerical failure.";
@@ -1207,19 +1489,24 @@ TEST(LineSearchTest, FilterNonFiniteTrialMetricsReturnsNumericalError)
     config.enable_soc = false;
 
     using Model = MeritOverflowPhiModel;
-    FilterLineSearch<Model, 2> ls;
+    using Strategy = FilterLineSearch<Model, 2>;
+    Strategy ls;
     RolloutStubLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, 2> trajectory(N);
-    std::array<double, 2> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, 2> trajectory(N);
+    ProblemData<double, 0, 0, 2> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].x(0) = 0.0;
-    active[0].dx(0) = 1.0;
-    Model::compute_cost_gn(active[0]);
+    dir[0].dx(0) = 1.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1.0e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1.0e-6, config);
 
     EXPECT_EQ(result.status, SolverStatus::NUMERICAL_ERROR)
         << "A non-finite trial filter theta/phi pair must surface as numerical failure, not "
@@ -1238,24 +1525,27 @@ TEST(LineSearchTest, FilterSocNonFiniteMetricsReturnsNumericalError)
     config.line_search_tau = 0.5;
 
     using Model = FilterSocNonFiniteMetricsModel;
-    FilterLineSearch<Model, 1> ls;
+    using Strategy = FilterLineSearch<Model, 1>;
+    Strategy ls;
     SocCaptureLinearSolver linear_solver;
     linear_solver.correction_ds = -2.4; // SOC damps candidate slack from 1.2 to 0.6.
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].s(0) = 1.0;
     active[0].lam(0) = 1.0;
-    active[0].ds(0) = 0.2; // trial slack = 1.2, filter rejects before SOC.
-    active[0].dlam(0) = 0.0;
-    Model::compute_dynamics(active[0], config.integrator, 0.0);
-    Model::compute_constraints(active[0]);
-    Model::compute_cost_gn(active[0]);
+    dir[0].ds(0) = 0.2; // trial slack = 1.2, filter rejects before SOC.
+    dir[0].dlam(0) = 0.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1.0e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1.0e-6, config);
 
     EXPECT_TRUE(result.soc_attempted);
     EXPECT_EQ(result.status, SolverStatus::NUMERICAL_ERROR)
@@ -1274,24 +1564,26 @@ TEST(LineSearchTest, MeritAcceptanceUsesTrueResidualNotQpResidual)
     config.line_search_tau = 0.9;
 
     using Model = TrueResidualLineSearchModel;
-    MeritLineSearch<Model, 1> ls;
+    using Strategy = MeritLineSearch<Model, 1>;
+    Strategy ls;
     SocCaptureLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].x(0) = 1.0;
-    active[0].dx(0) = -1.0;
+    dir[0].dx(0) = -1.0;
     active[0].s(0) = 1.0;
     active[0].lam(0) = 1.0;
-    Model::compute_dynamics(active[0], config.integrator, 0.0);
-    Model::compute_constraints(active[0]);
-    Model::compute_true_constraints(active[0]);
-    Model::compute_cost_gn(active[0]);
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1e-6, config);
     const double alpha = result.alpha;
 
     EXPECT_GT(alpha, 0.0)
@@ -1311,22 +1603,27 @@ TEST(LineSearchTest, MeritArmijoDoesNotBuildFiniteDifferenceProbe)
     config.enable_line_search_rollout = false;
 
     using Model = MeritAnalyticDphiModel;
-    MeritLineSearch<Model, 2> ls;
+    using Strategy = MeritLineSearch<Model, 2>;
+    Strategy ls;
     RolloutStubLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, 2> trajectory(N);
-    std::array<double, 2> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, 2> trajectory(N);
+    ProblemData<double, 0, 0, 2> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].x(0) = 1.0;
-    active[0].dx(0) = -0.5;
+    dir[0].dx(0) = -0.5;
     active[0].s.setZero();
     active[0].lam.setZero();
-    Model::compute_cost_gn(active[0]);
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
     Model::cost_evaluations = 0;
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1.0e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1.0e-6, config);
     const double alpha = result.alpha;
 
     EXPECT_GT(alpha, 0.0);
@@ -1347,18 +1644,23 @@ TEST(LineSearchTest, MeritNonFiniteDphiReturnsNumericalError)
     config.enable_line_search_rollout = false;
 
     using Model = MeritOverflowDphiModel;
-    MeritLineSearch<Model, 2> ls;
+    using Strategy = MeritLineSearch<Model, 2>;
+    Strategy ls;
     RolloutStubLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, 2> trajectory(N);
-    std::array<double, 2> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, 2> trajectory(N);
+    ProblemData<double, 0, 0, 2> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
-    active[0].dx(0) = 2.0;
-    Model::compute_cost_gn(active[0]);
+    dir[0].dx(0) = 2.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1.0e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1.0e-6, config);
 
     EXPECT_EQ(result.status, SolverStatus::NUMERICAL_ERROR)
         << "Finite but huge model gradients can overflow the merit directional derivative; "
@@ -1375,19 +1677,24 @@ TEST(LineSearchTest, MeritNonFiniteInitialPhiReturnsNumericalError)
     config.armijo_c1 = 0.0;
 
     using Model = MeritOverflowPhiModel;
-    MeritLineSearch<Model, 2> ls;
+    using Strategy = MeritLineSearch<Model, 2>;
+    Strategy ls;
     RolloutStubLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, 2> trajectory(N);
-    std::array<double, 2> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, 2> trajectory(N);
+    ProblemData<double, 0, 0, 2> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].x(0) = 1.0;
-    active[0].dx(0) = -1.0;
-    Model::compute_cost_gn(active[0]);
+    dir[0].dx(0) = -1.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1.0e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1.0e-6, config);
 
     EXPECT_EQ(result.status, SolverStatus::NUMERICAL_ERROR)
         << "A non-finite initial merit value is not a valid Armijo baseline.";
@@ -1403,19 +1710,24 @@ TEST(LineSearchTest, MeritNonFiniteTrialPhiReturnsNumericalError)
     config.armijo_c1 = 0.0;
 
     using Model = MeritOverflowPhiModel;
-    MeritLineSearch<Model, 2> ls;
+    using Strategy = MeritLineSearch<Model, 2>;
+    Strategy ls;
     RolloutStubLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, 2> trajectory(N);
-    std::array<double, 2> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, 2> trajectory(N);
+    ProblemData<double, 0, 0, 2> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].x(0) = 0.0;
-    active[0].dx(0) = 1.0;
-    Model::compute_cost_gn(active[0]);
+    dir[0].dx(0) = 1.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1.0e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1.0e-6, config);
 
     EXPECT_EQ(result.status, SolverStatus::NUMERICAL_ERROR)
         << "A non-finite trial merit value must surface as numerical failure, not backtracking "
@@ -1428,7 +1740,7 @@ TEST(LineSearchTest, MeritNonFiniteDphiPropagatesToSolverStatus)
     using Model = MeritOverflowDphiModel;
     using Solver = MiniSolver<Model, 2>;
     using Access = minisolver::test::SolverInternalAccess<Model, 2>;
-    using FakeSolver = OverflowDphiRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = OverflowDphiRiccatiSolver;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -1460,23 +1772,26 @@ TEST(LineSearchTest, FilterSocSkippedInRolloutMode)
     config.line_search_tau = 0.9;
 
     using Model = SocHardResidualModel;
-    FilterLineSearch<Model, 1> ls;
+    using Strategy = FilterLineSearch<Model, 1>;
+    Strategy ls;
     SocCaptureLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].s(0) = 1.0;
     active[0].lam(0) = 1.0;
-    active[0].ds(0) = 0.2;
-    active[0].dlam(0) = 0.0;
-    Model::compute_dynamics(active[0], config.integrator, 0.0);
-    Model::compute_constraints(active[0]);
-    Model::compute_cost_gn(active[0]);
+    dir[0].ds(0) = 0.2;
+    dir[0].dlam(0) = 0.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.0, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.0, 1e-6, config);
 
     EXPECT_FALSE(result.soc_attempted);
     EXPECT_FALSE(linear_solver.called)
@@ -1495,12 +1810,14 @@ TEST(LineSearchTest, MeritRolloutProducesConsistentStates)
     config.armijo_c1 = 0.0; // This test targets rollout state construction, not Armijo acceptance.
 
     using Model = RolloutLineSearchModel;
-    MeritLineSearch<Model, N> ls;
+    using Strategy = MeritLineSearch<Model, N>;
+    Strategy ls;
     RolloutStubLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, N> trajectory(N);
-
-    std::array<double, N> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, N> trajectory(N);
+    ProblemData<double, 0, 0, N> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     for (int k = 0; k <= N; ++k) {
@@ -1509,19 +1826,19 @@ TEST(LineSearchTest, MeritRolloutProducesConsistentStates)
         active[k].u(0) = 0.0;
         active[k].cost = 1e9; // make phi_0 huge so acceptance is easy
         active[k].f_resid(0) = 0.0; // make theta_0 huge (defect term)
-        active[k].dx(0) = 0.0;
-        active[k].du(0) = 0.0;
+        dir[k].dx(0) = 0.0;
+        dir[k].du(0) = 0.0;
     }
     // Make the linear-step update differ from the rollout propagation at stage 1.
-    // Buggy rollout overwrites propagated x1 with x1 + dx1 (=100).
-    active[1].dx(0) = -900.0;
+    dir[1].dx(0) = -900.0;
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.1, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
     const double alpha = result.alpha;
     EXPECT_GT(alpha, 0.0);
 
     const auto& after = trajectory.active();
-    double x1_expected = after[0].x(0) + after[0].u(0) * dts[0];
+    double x1_expected = after[0].x(0) + after[0].u(0) * problem.dt[0];
     EXPECT_NEAR(after[1].x(0), x1_expected, 1e-12);
 }
 
@@ -1537,8 +1854,6 @@ struct NoLineSearchEvalModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
@@ -1547,46 +1862,71 @@ struct NoLineSearchEvalModel {
         return x + u * dt;
     }
 
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.cost = kp.x(0) * kp.x(0) + kp.u(0) * kp.u(0);
-        kp.Q.setZero();
-        kp.R.setIdentity();
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.r(0) = 2.0 * kp.u(0);
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost(kp);
-    }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost(kp);
+        iter.cost_unscaled = iter.x(0) * iter.x(0) + iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& /*kp*/) { }
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r(0) = T(2.0) * iter.u(0);
+        lin.Q.setZero();
+        lin.R.setIdentity();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
+    }
 };
 
-template <int MAX_N>
-class NoLineSearchStubLinearSolver
-    : public LinearSolver<typename Trajectory<KnotPoint<double, 1, 1, 0, 0>, MAX_N>::TrajArray> {
+template <int MAX_N> class NoLineSearchStubLinearSolver : public LinearSolver<1, 1, 0, 0, MAX_N> {
 public:
-    using TrajArray = typename Trajectory<KnotPoint<double, 1, 1, 0, 0>, MAX_N>::TrajArray;
-    LinearSolveResult solve(TrajArray& /*traj*/, int /*N*/, double /*mu*/, double /*reg*/,
+    using Base = LinearSolver<1, 1, 0, 0, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
+    LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/, double /*reg*/,
         InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+        const DirArray* /*affine_dir*/ = nullptr) override
     {
-        return true;
+        return { true };
     }
 };
 
@@ -1602,34 +1942,35 @@ TEST(LineSearchTest, FilterHistoryWrapsAtFixedCapacity)
     config.enable_soc = false;
 
     using Model = NoLineSearchEvalModel;
-    FilterLineSearch<Model, N> ls;
+    using Strategy = FilterLineSearch<Model, N>;
+    Strategy ls;
     NoLineSearchStubLinearSolver<N> linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, N> trajectory(N);
-
-    std::array<double, N> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, N> trajectory(N);
+    ProblemData<double, 0, 0, N> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     for (int iter = 0; iter < Repetitions; ++iter) {
         auto& active = trajectory.active();
         for (int k = 0; k <= N; ++k) {
             active[k].set_zero();
+            dir[k].set_zero();
         }
 
-        // Dynamic defect theta starts large and decreases monotonically.
-        // The trial point reduces the defect enough to be acceptable against
-        // every previous filter entry, while still pushing beyond FILTER_CAPACITY.
         active[0].x(0) = 0.0;
         active[0].u(0) = 0.0;
         active[1].x(0) = 2000.0 - static_cast<double>(iter);
-        active[1].dx(0) = -0.5;
+        dir[1].dx(0) = -0.5;
 
         for (int k = 0; k <= N; ++k) {
-            const double current_dt = (k < N) ? dts[static_cast<size_t>(k)] : 0.0;
-            detail::evaluate_model_stage<Model>(active[k], config, current_dt, k == N);
+            const double current_dt = (k < N) ? problem.dt[static_cast<size_t>(k)] : 0.0;
+            detail::evaluate_model_stage<Model>(
+                active[k], problem[k], config, current_dt, active_lin[k], k == N);
         }
 
-        const LineSearchResult result
-            = ls.search(trajectory, linear_solver, dts, 0.1, 1e-6, config);
+        const LineSearchResult result = ls.search(
+            trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
         const double alpha = result.alpha;
         ASSERT_GT(alpha, 0.0) << "filter rejected at iteration " << iter;
     }
@@ -1648,29 +1989,34 @@ TEST(LineSearchTest, FilterBarrierUpdateClearsHistory)
     config.enable_soc = false;
 
     using Model = NoLineSearchEvalModel;
-    FilterLineSearch<Model, N> ls;
+    using Strategy = FilterLineSearch<Model, N>;
+    Strategy ls;
     NoLineSearchStubLinearSolver<N> linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, N> trajectory(N);
-
-    std::array<double, N> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, N> trajectory(N);
+    ProblemData<double, 0, 0, N> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     for (int k = 0; k <= N; ++k) {
         active[k].set_zero();
+        dir[k].set_zero();
     }
 
     active[0].x(0) = 0.0;
     active[0].u(0) = 0.0;
     active[1].x(0) = 10.0;
-    active[1].dx(0) = -1.0;
+    dir[1].dx(0) = -1.0;
 
     for (int k = 0; k <= N; ++k) {
-        const double current_dt = (k < N) ? dts[static_cast<size_t>(k)] : 0.0;
-        detail::evaluate_model_stage<Model>(active[k], config, current_dt, k == N);
+        const double current_dt = (k < N) ? problem.dt[static_cast<size_t>(k)] : 0.0;
+        detail::evaluate_model_stage<Model>(
+            active[k], problem[k], config, current_dt, active_lin[k], k == N);
     }
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.1, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
     ASSERT_GT(result.alpha, 0.0);
     ASSERT_EQ(ls.filter_size(), 1u);
 
@@ -1688,12 +2034,14 @@ TEST(LineSearchTest, NoLineSearchRefreshesAcceptedPointEvaluations)
     config.line_search_type = LineSearchType::NONE;
 
     using Model = NoLineSearchEvalModel;
-    NoLineSearch<Model, N> ls;
+    using Strategy = NoLineSearch<Model, N>;
+    Strategy ls;
     NoLineSearchStubLinearSolver<N> linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, N> trajectory(N);
-
-    std::array<double, N> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, N> trajectory(N);
+    ProblemData<double, 0, 0, N> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     for (int k = 0; k <= N; ++k) {
@@ -1706,11 +2054,12 @@ TEST(LineSearchTest, NoLineSearchRefreshesAcceptedPointEvaluations)
         active[k].f_resid(0) = -999.0;
 
         // Full step.
-        active[k].dx(0) = -1.0;
-        active[k].du(0) = 0.0;
+        dir[k].dx(0) = -1.0;
+        dir[k].du(0) = 0.0;
     }
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.1, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
     const double alpha = result.alpha;
     EXPECT_GT(alpha, 0.0);
 
@@ -1730,20 +2079,24 @@ TEST(LineSearchTest, NoLineSearchAppliesFractionToBoundary)
     config.line_search_tau = 0.5;
 
     using Model = SocHardResidualModel;
-    NoLineSearch<Model, 1> ls;
+    using Strategy = NoLineSearch<Model, 1>;
+    Strategy ls;
     SocCaptureLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].s(0) = 1.0;
     active[0].lam(0) = 1.0;
-    active[0].ds(0) = -2.0;
-    active[0].dlam(0) = 0.0;
+    dir[0].ds(0) = -2.0;
+    dir[0].dlam(0) = 0.0;
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.1, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
 
     EXPECT_NEAR(result.alpha, 0.25, 1e-15);
     EXPECT_NEAR(trajectory.active()[0].s(0), 0.5, 1e-15);
@@ -1758,19 +2111,23 @@ TEST(LineSearchTest, NoLineSearchTinyAlphaReturnsZeroStepResult)
     config.line_search_tau = 0.995;
 
     using Model = SocHardResidualModel;
-    NoLineSearch<Model, 1> ls;
+    using Strategy = NoLineSearch<Model, 1>;
+    Strategy ls;
     SocCaptureLinearSolver linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     active[0].set_zero();
     active[0].s(0) = 1.0;
     active[0].lam(0) = 1.0;
-    active[0].ds(0) = -1.0e12;
+    dir[0].ds(0) = -1.0e12;
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.1, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
 
     EXPECT_DOUBLE_EQ(result.alpha, 0.0);
     EXPECT_EQ(result.status, SolverStatus::UNSOLVED);
@@ -1784,21 +2141,24 @@ TEST(LineSearchTest, NoLineSearchDoesNotUpdateTerminalControl)
     config.line_search_type = LineSearchType::NONE;
 
     using Model = NoLineSearchEvalModel;
-    NoLineSearch<Model, N> ls;
+    using Strategy = NoLineSearch<Model, N>;
+    Strategy ls;
     NoLineSearchStubLinearSolver<N> linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, N> trajectory(N);
-
-    std::array<double, N> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, N> trajectory(N);
+    ProblemData<double, 0, 0, N> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     for (int k = 0; k <= N; ++k) {
         active[k].set_zero();
         active[k].u(0) = 0.0;
-        active[k].du(0) = 7.0;
+        dir[k].du(0) = 7.0;
     }
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.1, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
     const double alpha = result.alpha;
     EXPECT_GT(alpha, 0.0);
     EXPECT_DOUBLE_EQ(trajectory.active()[N].u(0), 0.0)
@@ -1814,30 +2174,33 @@ TEST(LineSearchTest, NoLineSearchRolloutProducesConsistentStates)
     config.enable_line_search_rollout = true;
 
     using Model = NoLineSearchEvalModel;
-    NoLineSearch<Model, N> ls;
+    using Strategy = NoLineSearch<Model, N>;
+    Strategy ls;
     NoLineSearchStubLinearSolver<N> linear_solver;
-    Trajectory<KnotPoint<double, 1, 1, 0, 0>, N> trajectory(N);
-
-    std::array<double, N> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 0>, N> trajectory(N);
+    ProblemData<double, 0, 0, N> problem(0.1);
+    StrategyArrays<Strategy>::LinArray active_lin;
+    StrategyArrays<Strategy>::DirArray dir;
+    StrategyArrays<Strategy>::DirArray dir_soc;
 
     auto& active = trajectory.active();
     for (int k = 0; k <= N; ++k) {
         active[k].set_zero();
         active[k].x(0) = (k == 0) ? 0.0 : 1000.0;
         active[k].u(0) = 0.0;
-        active[k].dx(0) = 0.0;
-        active[k].du(0) = 0.0;
+        dir[k].dx(0) = 0.0;
+        dir[k].du(0) = 0.0;
     }
     // Make the linear-step update differ from rollout at stage 1.
-    active[1].dx(0) = -900.0;
-    active[0].du(0) = 1.0;
+    dir[1].dx(0) = -900.0;
+    dir[0].du(0) = 1.0;
 
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.1, 1e-6, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
     const double alpha = result.alpha;
     EXPECT_GT(alpha, 0.0);
 
     const auto& after = trajectory.active();
-    double x1_expected = after[0].x(0) + after[0].u(0) * dts[0];
+    double x1_expected = after[0].x(0) + after[0].u(0) * problem.dt[0];
     EXPECT_NEAR(after[1].x(0), x1_expected, 1e-12);
 }

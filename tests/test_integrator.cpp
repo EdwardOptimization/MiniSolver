@@ -82,8 +82,6 @@ struct ExplicitOnlyDispatchModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
@@ -95,11 +93,12 @@ struct ExplicitOnlyDispatchModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.f_resid = integrate(kp.x, kp.u, kp.p, dt, type);
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
     }
 };
 
@@ -114,55 +113,82 @@ struct TerminalDynamicsCounterModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
         const MSVec<T, NP>& /*p*/, double dt, IntegratorType /*type*/)
     {
+        ++dynamics_calls;
         MSVec<T, NX> xn;
         xn(0) = x(0) + u(0) * dt;
         return xn;
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
+    {
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
+    }
+
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
+    {
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
+        iter.f_resid.setZero();
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
         ++dynamics_calls;
-        kp.f_resid = integrate(kp.x, kp.u, kp.p, dt, type);
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>&) { }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = kp.x(0) * kp.x(0);
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.Q(0, 0) = 2.0;
-        kp.r(0) = 0.0;
-        kp.R(0, 0) = 0.0;
-        kp.H(0, 0) = 0.0;
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.Q(0, 0) = T(2.0);
+        lin.r(0) = T(0.0);
+        lin.R(0, 0) = T(0.0);
+        lin.H(0, 0) = T(0.0);
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.Q(0, 0) = T(2.0);
+        lin.r(0) = T(0.0);
+        lin.R(0, 0) = T(0.0);
+        lin.H(0, 0) = T(0.0);
     }
 };
 
 TEST(ImplicitIntegratorTest, DispatchRejectsImplicitWithoutContinuousDynamics)
 {
-    KnotPoint<double, ExplicitOnlyDispatchModel::NX, ExplicitOnlyDispatchModel::NU,
-        ExplicitOnlyDispatchModel::NC, ExplicitOnlyDispatchModel::NP>
-        kp;
-    kp.set_zero();
-    kp.u(0) = 1.0;
+    StageIterate<double, ExplicitOnlyDispatchModel::NX, ExplicitOnlyDispatchModel::NU,
+        ExplicitOnlyDispatchModel::NC>
+        iter;
+    StageProblemData<double, ExplicitOnlyDispatchModel::NC, ExplicitOnlyDispatchModel::NP> prob;
+    StageLinearization<double, ExplicitOnlyDispatchModel::NX, ExplicitOnlyDispatchModel::NU,
+        ExplicitOnlyDispatchModel::NC>
+        lin;
+    iter.u(0) = 1.0;
 
     EXPECT_THROW(detail::dispatch_compute_dynamics<ExplicitOnlyDispatchModel>(
-                     kp, IntegratorType::EULER_IMPLICIT, 0.1),
+                     iter, prob, IntegratorType::EULER_IMPLICIT, 0.1, lin),
         std::invalid_argument);
 
     MSVec<double, 1> x;
@@ -275,35 +301,38 @@ struct NonFiniteImplicitDynamicsModel {
 
 TEST(ImplicitIntegratorTest, SingularJacobianMarksDynamicsInvalid)
 {
-    KnotPoint<double, 1, 1, 0, 0> kp;
-    kp.set_zero();
-    kp.x(0) = 1.0;
+    StageIterate<double, 1, 1, 0> iter;
+    StageProblemData<double, 0, 0> prob;
+    StageLinearization<double, 1, 1, 0> lin;
+    iter.x(0) = 1.0;
 
     ImplicitIntegrator<SingularImplicitJacobianModel>::compute_dynamics(
-        kp, IntegratorType::EULER_IMPLICIT, 1.0);
+        iter, prob, IntegratorType::EULER_IMPLICIT, 1.0, lin);
 
-    EXPECT_TRUE(MatOps::has_nan(kp.A));
-    EXPECT_TRUE(MatOps::has_nan(kp.B));
+    EXPECT_TRUE(MatOps::has_nan(lin.A));
+    EXPECT_TRUE(MatOps::has_nan(lin.B));
 }
 
 TEST(ImplicitIntegratorTest, NonFiniteDynamicsCannotReportNewtonSuccess)
 {
-    KnotPoint<double, 1, 1, 0, 0> kp;
-    kp.set_zero();
-    kp.x(0) = 2.0;
+    StageIterate<double, 1, 1, 0> iter;
+    StageProblemData<double, 0, 0> prob;
+    StageLinearization<double, 1, 1, 0> lin;
+    iter.x(0) = 2.0;
 
     ImplicitIntegrator<NonFiniteImplicitDynamicsModel>::compute_dynamics(
-        kp, IntegratorType::EULER_IMPLICIT, 0.1);
+        iter, prob, IntegratorType::EULER_IMPLICIT, 0.1, lin);
 
-    EXPECT_FALSE(MatOps::all_finite(kp.f_resid));
-    EXPECT_FALSE(MatOps::all_finite(kp.A));
-    EXPECT_FALSE(MatOps::all_finite(kp.B));
+    EXPECT_FALSE(MatOps::all_finite(iter.f_resid));
+    EXPECT_FALSE(MatOps::all_finite(lin.A));
+    EXPECT_FALSE(MatOps::all_finite(lin.B));
 }
 
 TEST(ImplicitIntegratorTest, RejectsUnsupportedDirectIntegratorType)
 {
-    KnotPoint<double, 1, 1, 0, 0> kp;
-    kp.set_zero();
+    StageIterate<double, 1, 1, 0> iter;
+    StageProblemData<double, 0, 0> prob;
+    StageLinearization<double, 1, 1, 0> lin;
     MSVec<double, 1> x;
     x(0) = 1.0;
     MSVec<double, 1> u;
@@ -311,7 +340,7 @@ TEST(ImplicitIntegratorTest, RejectsUnsupportedDirectIntegratorType)
     MSVec<double, 0> p;
 
     EXPECT_THROW(ImplicitIntegrator<NonlinearDecayModel>::compute_dynamics(
-                     kp, IntegratorType::EULER_EXPLICIT, 0.1),
+                     iter, prob, IntegratorType::EULER_EXPLICIT, 0.1, lin),
         std::invalid_argument);
     EXPECT_THROW(ImplicitIntegrator<NonlinearDecayModel>::integrate(
                      x, u, p, 0.1, IntegratorType::EULER_EXPLICIT),
@@ -320,20 +349,21 @@ TEST(ImplicitIntegratorTest, RejectsUnsupportedDirectIntegratorType)
 
 TEST(ImplicitIntegratorTest, FailedNewtonSolveInvalidatesDynamics)
 {
-    KnotPoint<double, 1, 1, 0, 0> kp;
-    kp.set_zero();
-    kp.x(0) = 1.0;
+    StageIterate<double, 1, 1, 0> iter;
+    StageProblemData<double, 0, 0> prob;
+    StageLinearization<double, 1, 1, 0> lin;
+    iter.x(0) = 1.0;
 
     NewtonConfig cfg;
     cfg.max_iters = 1;
     cfg.tol = 1e-14;
 
     ImplicitIntegrator<NonlinearDecayModel>::compute_dynamics(
-        kp, IntegratorType::EULER_IMPLICIT, 1.0, cfg);
+        iter, prob, IntegratorType::EULER_IMPLICIT, 1.0, lin, cfg);
 
-    EXPECT_TRUE(MatOps::has_nan(kp.f_resid));
-    EXPECT_TRUE(MatOps::has_nan(kp.A));
-    EXPECT_TRUE(MatOps::has_nan(kp.B));
+    EXPECT_TRUE(MatOps::has_nan(iter.f_resid));
+    EXPECT_TRUE(MatOps::has_nan(lin.A));
+    EXPECT_TRUE(MatOps::has_nan(lin.B));
 }
 
 TEST(ImplicitIntegratorTest, FailedNewtonSolveInvalidatesStandaloneIntegrate)
@@ -432,8 +462,6 @@ struct StiffDecayModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = { "lambda" };
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> dynamics_continuous(
@@ -445,34 +473,10 @@ struct StiffDecayModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
-    {
-        auto xn = detail::dispatch_integrate<StiffDecayModel>(kp.x, kp.u, kp.p, dt, type);
-        kp.f_resid = xn;
-        kp.A(0, 0) = 1.0; // placeholder
-        kp.B(0, 0) = 0.0;
-    }
-
-    template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
         const MSVec<T, NP>& p, double dt, IntegratorType type)
     {
         return detail::dispatch_integrate<StiffDecayModel>(x, u, p, dt, type);
-    }
-
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& /*kp*/) { }
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& /*kp*/) { }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& /*kp*/) { }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
-    template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
-    {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
     }
 };
 
@@ -674,12 +678,11 @@ TEST(ImplicitIntegratorTest, JacobianAccuracy)
 {
     // Verify A from ImplicitIntegrator against finite-difference of discrete map.
     // NonlinearDecayModel has NC=0, NP=0.
-    using Knot = KnotPoint<double, 1, 1, 0, 0>;
-
-    Knot kp;
-    kp.set_zero();
-    kp.x(0) = 0.5;
-    kp.u(0) = 0.0;
+    StageIterate<double, 1, 1, 0> iter;
+    StageProblemData<double, 0, 0> prob;
+    StageLinearization<double, 1, 1, 0> lin;
+    iter.x(0) = 0.5;
+    iter.u(0) = 0.0;
 
     double dt = 0.1;
     NewtonConfig cfg;
@@ -698,18 +701,18 @@ TEST(ImplicitIntegratorTest, JacobianAccuracy)
     };
 
     double eps = 1e-6;
-    double x0 = kp.x(0);
+    double x0 = iter.x(0);
     double A_numerical = (x_next_fn(x0 + eps) - x_next_fn(x0 - eps)) / (2.0 * eps);
 
     // Compute A via ImplicitIntegrator::compute_dynamics
     ImplicitIntegrator<NonlinearDecayModel>::compute_dynamics(
-        kp, IntegratorType::EULER_IMPLICIT, dt, cfg);
+        iter, prob, IntegratorType::EULER_IMPLICIT, dt, lin, cfg);
 
     std::cerr << "[ImplicitIntegrator] Jacobian check:\n"
               << "  A_numerical = " << A_numerical << "\n"
-              << "  A_analytical = " << kp.A(0, 0) << "\n";
+              << "  A_analytical = " << lin.A(0, 0) << "\n";
 
-    EXPECT_NEAR(kp.A(0, 0), A_numerical, 1e-4)
+    EXPECT_NEAR(lin.A(0, 0), A_numerical, 1e-4)
         << "Analytical A should match numerical discrete Jacobian";
 }
 
@@ -722,8 +725,6 @@ struct ControlledImplicitJacobianModel {
     static constexpr std::array<const char*, NX> state_names = { "x0", "x1" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> dynamics_continuous(
@@ -757,42 +758,66 @@ struct ControlledImplicitJacobianModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid = integrate(kp.x, kp.u, kp.p, dt, type);
-        auto jac = jacobian_continuous(kp.x, kp.u, kp.p);
-        kp.A = MSMat<T, NX, NX>::Identity() + jac.Jx * dt;
-        kp.B = jac.Ju * dt;
+        iter.cost_unscaled = iter.x(0) * iter.x(0) + iter.x(1) * iter.x(1) + iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& /*kp*/) { }
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
+    {
+        iter.cost_unscaled = iter.x(0) * iter.x(0) + iter.x(1) * iter.x(1);
+        iter.cost = iter.cost_unscaled;
+        iter.f_resid.setZero();
+    }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = kp.x(0) * kp.x(0) + kp.x(1) * kp.x(1) + kp.u(0) * kp.u(0);
-        kp.q(0) = static_cast<T>(2.0) * kp.x(0);
-        kp.q(1) = static_cast<T>(2.0) * kp.x(1);
-        kp.r(0) = static_cast<T>(2.0) * kp.u(0);
-        kp.Q.setZero();
-        kp.Q(0, 0) = 2.0;
-        kp.Q(1, 1) = 2.0;
-        kp.R(0, 0) = 2.0;
-        kp.H.setZero();
+        auto jac = jacobian_continuous(iter.x, iter.u, prob.p);
+        lin.A = MSMat<T, NX, NX>::Identity() + jac.Jx * dt;
+        lin.B = jac.Ju * dt;
     }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.q(0) = static_cast<T>(2.0) * iter.x(0);
+        lin.q(1) = static_cast<T>(2.0) * iter.x(1);
+        lin.r(0) = static_cast<T>(2.0) * iter.u(0);
+        lin.Q.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.Q(1, 1) = T(2.0);
+        lin.R(0, 0) = T(2.0);
+        lin.H.setZero();
     }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = static_cast<T>(2.0) * iter.x(0);
+        lin.q(1) = static_cast<T>(2.0) * iter.x(1);
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.Q(1, 1) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
     }
 };
 
 TEST(ImplicitIntegratorTest, JacobiansMatchFiniteDifferenceForAllImplicitSchemes)
 {
     using Model = ControlledImplicitJacobianModel;
-    using Knot = KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP>;
 
     MSVec<double, Model::NX> x;
     x(0) = 0.4;
@@ -814,15 +839,16 @@ TEST(ImplicitIntegratorTest, JacobiansMatchFiniteDifferenceForAllImplicitSchemes
     };
 
     for (IntegratorType type : implicit_types) {
-        Knot kp;
-        kp.set_zero();
-        kp.x = x;
-        kp.u = u;
-        ImplicitIntegrator<Model>::compute_dynamics(kp, type, dt, cfg);
+        StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+        StageProblemData<double, Model::NC, Model::NP> prob;
+        StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+        iter.x = x;
+        iter.u = u;
+        ImplicitIntegrator<Model>::compute_dynamics(iter, prob, type, dt, lin, cfg);
 
-        ASSERT_TRUE(kp.f_resid.allFinite()) << static_cast<int>(type);
-        ASSERT_TRUE(kp.A.allFinite()) << static_cast<int>(type);
-        ASSERT_TRUE(kp.B.allFinite()) << static_cast<int>(type);
+        ASSERT_TRUE(MatOps::all_finite(iter.f_resid)) << static_cast<int>(type);
+        ASSERT_TRUE(MatOps::all_finite(lin.A)) << static_cast<int>(type);
+        ASSERT_TRUE(MatOps::all_finite(lin.B)) << static_cast<int>(type);
 
         for (int j = 0; j < Model::NX; ++j) {
             auto x_plus = x;
@@ -834,7 +860,7 @@ TEST(ImplicitIntegratorTest, JacobiansMatchFiniteDifferenceForAllImplicitSchemes
 
             for (int i = 0; i < Model::NX; ++i) {
                 const double fd = (f_plus(i) - f_minus(i)) / (2.0 * eps);
-                EXPECT_NEAR(kp.A(i, j), fd, 2e-5)
+                EXPECT_NEAR(lin.A(i, j), fd, 2e-5)
                     << "A mismatch for integrator " << static_cast<int>(type) << " at (" << i << ","
                     << j << ")";
             }
@@ -850,7 +876,7 @@ TEST(ImplicitIntegratorTest, JacobiansMatchFiniteDifferenceForAllImplicitSchemes
 
             for (int i = 0; i < Model::NX; ++i) {
                 const double fd = (f_plus(i) - f_minus(i)) / (2.0 * eps);
-                EXPECT_NEAR(kp.B(i, j), fd, 2e-5)
+                EXPECT_NEAR(lin.B(i, j), fd, 2e-5)
                     << "B mismatch for integrator " << static_cast<int>(type) << " at (" << i << ","
                     << j << ")";
             }
@@ -861,54 +887,54 @@ TEST(ImplicitIntegratorTest, JacobiansMatchFiniteDifferenceForAllImplicitSchemes
 TEST(ImplicitIntegratorTest, TerminalImplicitEvaluationAtZeroDtIsFinite)
 {
     using Model = ControlledImplicitJacobianModel;
-    using Knot = KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP>;
 
     SolverConfig config;
     config.integrator = IntegratorType::GAUSS_LEGENDRE_4;
     config.newton_config.tol = 1e-13;
 
-    Knot kp;
-    kp.set_zero();
-    kp.x(0) = 0.4;
-    kp.x(1) = -0.2;
-    kp.u(0) = 0.3;
+    StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+    StageProblemData<double, Model::NC, Model::NP> prob;
+    StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+    iter.x(0) = 0.4;
+    iter.x(1) = -0.2;
+    iter.u(0) = 0.3;
 
-    detail::evaluate_model_stage<Model>(kp, config, 0.0, true);
+    detail::evaluate_model_stage<Model>(iter, prob, config, 0.0, lin, true);
 
-    EXPECT_TRUE(kp.f_resid.allFinite());
-    EXPECT_TRUE(kp.A.allFinite());
-    EXPECT_TRUE(kp.B.allFinite());
-    EXPECT_NEAR(kp.f_resid(0), 0.0, 1e-12);
-    EXPECT_NEAR(kp.f_resid(1), 0.0, 1e-12);
-    EXPECT_NEAR(kp.A(0, 0), 0.0, 1e-12);
-    EXPECT_NEAR(kp.A(0, 1), 0.0, 1e-12);
-    EXPECT_NEAR(kp.A(1, 0), 0.0, 1e-12);
-    EXPECT_NEAR(kp.A(1, 1), 0.0, 1e-12);
-    EXPECT_NEAR(kp.B(0, 0), 0.0, 1e-12);
-    EXPECT_NEAR(kp.B(1, 0), 0.0, 1e-12);
+    EXPECT_TRUE(MatOps::all_finite(iter.f_resid));
+    EXPECT_TRUE(MatOps::all_finite(lin.A));
+    EXPECT_TRUE(MatOps::all_finite(lin.B));
+    EXPECT_NEAR(iter.f_resid(0), 0.0, 1e-12);
+    EXPECT_NEAR(iter.f_resid(1), 0.0, 1e-12);
+    EXPECT_NEAR(lin.A(0, 0), 0.0, 1e-12);
+    EXPECT_NEAR(lin.A(0, 1), 0.0, 1e-12);
+    EXPECT_NEAR(lin.A(1, 0), 0.0, 1e-12);
+    EXPECT_NEAR(lin.A(1, 1), 0.0, 1e-12);
+    EXPECT_NEAR(lin.B(0, 0), 0.0, 1e-12);
+    EXPECT_NEAR(lin.B(1, 0), 0.0, 1e-12);
 }
 
 TEST(ImplicitIntegratorTest, TerminalEvaluateModelStageSkipsDynamics)
 {
     using Model = TerminalDynamicsCounterModel;
-    using Knot = KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP>;
 
     SolverConfig config;
     config.integrator = IntegratorType::RUNGE_KUTTA_4;
 
-    Knot kp;
-    kp.set_zero();
-    kp.x(0) = 2.0;
-    kp.u(0) = 3.0;
+    StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+    StageProblemData<double, Model::NC, Model::NP> prob;
+    StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+    iter.x(0) = 2.0;
+    iter.u(0) = 3.0;
 
     Model::dynamics_calls = 0;
-    detail::evaluate_model_stage<Model>(kp, config, 0.0, true);
+    detail::evaluate_model_stage<Model>(iter, prob, config, 0.0, lin, true);
 
     EXPECT_EQ(Model::dynamics_calls, 0)
         << "terminal evaluation must not run dynamics/integrator work";
-    EXPECT_DOUBLE_EQ(MatOps::norm_inf(kp.f_resid), 0.0);
-    EXPECT_DOUBLE_EQ(MatOps::norm_inf(kp.A), 0.0);
-    EXPECT_DOUBLE_EQ(MatOps::norm_inf(kp.B), 0.0);
+    EXPECT_DOUBLE_EQ(MatOps::norm_inf(iter.f_resid), 0.0);
+    EXPECT_DOUBLE_EQ(MatOps::norm_inf(lin.A), 0.0);
+    EXPECT_DOUBLE_EQ(MatOps::norm_inf(lin.B), 0.0);
 }
 
 // --- Gauss-Legendre order-4 accuracy: O(dt^4) for linear ---

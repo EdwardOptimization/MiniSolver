@@ -194,41 +194,50 @@ template <int N, int NRHS> void run_case(int iters)
     time_case<N, NRHS>("lu_multi_rhs", iters, solve_multi_rhs_local<N, NRHS>);
 }
 
-template <typename Model> void fill_gauss_knot(KnotPoint<double, Model::NX, Model::NU, 0, 0>& kp)
+template <typename Model>
+void fill_gauss_stage(StageIterate<double, Model::NX, Model::NU, 0>& iter,
+    StageProblemData<double, 0, 0>& prob, StageLinearization<double, Model::NX, Model::NU, 0>& lin)
 {
-    kp.set_zero();
+    iter.set_zero();
+    prob.set_zero();
+    lin.set_zero();
     for (int i = 0; i < Model::NX; ++i) {
-        kp.x(i) = 0.2 + 0.04 * i;
+        iter.x(i) = 0.2 + 0.04 * i;
     }
     for (int i = 0; i < Model::NU; ++i) {
-        kp.u(i) = -0.1 + 0.03 * i;
+        iter.u(i) = -0.1 + 0.03 * i;
     }
 }
 
 template <typename Model> void run_gauss_compute_case(int iters)
 {
-    using Knot = KnotPoint<double, Model::NX, Model::NU, 0, 0>;
+    using IterStage = StageIterate<double, Model::NX, Model::NU, 0>;
+    using ProbStage = StageProblemData<double, 0, 0>;
+    using LinStage = StageLinearization<double, Model::NX, Model::NU, 0>;
 
-    Knot kp;
-    fill_gauss_knot<Model>(kp);
+    IterStage iter;
+    ProbStage prob;
+    LinStage lin;
+    fill_gauss_stage<Model>(iter, prob, lin);
 
     NewtonConfig config;
     config.max_iters = 8;
     config.tol = 1e-12;
     config.regularization = 1e-12;
 
-    ImplicitIntegrator<Model>::compute_dynamics(kp, IntegratorType::GAUSS_LEGENDRE_4, 0.05, config);
-    sink += checksum<Model::NX, 1>(kp.f_resid) + checksum<Model::NX, Model::NX>(kp.A)
-        + checksum<Model::NX, Model::NU>(kp.B);
+    ImplicitIntegrator<Model>::compute_dynamics(
+        iter, prob, IntegratorType::GAUSS_LEGENDRE_4, 0.05, lin, config);
+    sink += checksum<Model::NX, 1>(iter.f_resid) + checksum<Model::NX, Model::NX>(lin.A)
+        + checksum<Model::NX, Model::NU>(lin.B);
 
     Model::reset_counters();
     const auto t0 = std::chrono::steady_clock::now();
     for (int i = 0; i < iters; ++i) {
-        fill_gauss_knot<Model>(kp);
+        fill_gauss_stage<Model>(iter, prob, lin);
         ImplicitIntegrator<Model>::compute_dynamics(
-            kp, IntegratorType::GAUSS_LEGENDRE_4, 0.05, config);
-        sink += checksum<Model::NX, 1>(kp.f_resid) + checksum<Model::NX, Model::NX>(kp.A)
-            + checksum<Model::NX, Model::NU>(kp.B);
+            iter, prob, IntegratorType::GAUSS_LEGENDRE_4, 0.05, lin, config);
+        sink += checksum<Model::NX, 1>(iter.f_resid) + checksum<Model::NX, Model::NX>(lin.A)
+            + checksum<Model::NX, Model::NU>(lin.B);
     }
     const auto t1 = std::chrono::steady_clock::now();
 

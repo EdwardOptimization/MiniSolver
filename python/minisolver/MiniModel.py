@@ -22,11 +22,12 @@ CPP_GENERATED_RESERVED_NAMES = {
     "kp", "dt", "type", "x_in", "u_in", "p_in", "xdot", "jac",
     "current_dt", "scale", "rhs", "d2", "diff", "quad_term", "robust_dist",
     "robust_rhs", "x_next", "k1", "k2", "k3", "k4", "tmp", "res",
+    "is_terminal",
 }
 
 CPP_GENERATED_RESERVED_PREFIXES = (
-    "tmp_", "tmp_d", "tmp_c", "tmp_j", "tmp_jc", "lam_", "P_", "A_", "B_", "xp_",
-    "d2_", "rhs_", "scale_",
+    "tmp_", "tmp_d", "tmp_c", "tmp_j", "tmp_jc", "tmp_v", "tmp_l", "tmp_fc", "tmp_fd",
+    "lam_", "P_", "A_", "B_", "xp_", "d2_", "rhs_", "scale_", "ms_", "soc_",
 )
 
 
@@ -306,7 +307,7 @@ class OptimalControlModel:
         def add(label, value):
             parts.append(f"{label}={self._fingerprint_token(value)}")
 
-        add("schema", "MiniModelFingerprintV1")
+        add("schema", "MiniModelFingerprintV2")
         add("model", self.name)
         add("integrator", integrator_type)
         add("use_fused_riccati", self.use_fused_riccati)
@@ -595,83 +596,110 @@ class OptimalControlModel:
                 self.true_constraints.append(rhs - quad_term)
             self.constraint_include_terminal.append(bool(include_terminal))
 
-    def _generate_unpack_block(self, source_kp=True, expressions=None):
+    @staticmethod
+    def _collect_free_symbols(expressions):
+        used = set()
+
+        def visit(item):
+            if item is None:
+                return
+            if isinstance(item, sp.MatrixBase):
+                for entry in item:
+                    visit(entry)
+            elif isinstance(item, (list, tuple, set)):
+                for entry in item:
+                    visit(entry)
+            elif hasattr(item, 'free_symbols'):
+                used.update(item.free_symbols)
+
+        visit(expressions)
+        return used
+
+    def _generate_unpack_block(self, source="stage", expressions=None, already_unpacked=None, indent="        "):
         code = ""
-        
-        # Determine used symbols
-        used = None
-        if expressions is not None:
-            used = set()
-            # Handle single expression or list/matrix
-            if isinstance(expressions, (list, tuple)):
-                for expr in expressions:
-                    if hasattr(expr, 'free_symbols'):
-                        used.update(expr.free_symbols)
-            elif hasattr(expressions, 'free_symbols'):
-                used.update(expressions.free_symbols)
-            
-        # Helper to check if we should unpack
-        def is_used(sym):
-            if used is None: return True
+        used = None if expressions is None else self._collect_free_symbols(expressions)
+        skip = set() if already_unpacked is None else set(already_unpacked)
+        unpacked_now = set()
+
+        def should_unpack(sym):
+            if sym in skip:
+                return False
+            if used is None:
+                return True
             return sym in used
 
-        # Unpack State/Control/Params
-        if source_kp:
+        if source == "stage":
             for i, s in enumerate(self.states):
-                if is_used(s):
-                    code += f"        T {s} = kp.x({i});\n"
+                if should_unpack(s):
+                    code += f"{indent}T {s} = ms_iter.x({i});\n"
+                    unpacked_now.add(s)
             for i, u in enumerate(self.controls):
-                if is_used(u):
-                    code += f"        T {u} = kp.u({i});\n"
+                if should_unpack(u):
+                    code += f"{indent}T {u} = ms_iter.u({i});\n"
+                    unpacked_now.add(u)
             for i, p in enumerate(self.parameters):
-                if is_used(p):
-                    code += f"        T {p} = kp.p({i});\n"
+                if should_unpack(p):
+                    code += f"{indent}T {p} = ms_prob.p({i});\n"
+                    unpacked_now.add(p)
+        elif source == "prob":
+            unpacked_p = False
+            for i, p in enumerate(self.parameters):
+                if should_unpack(p):
+                    code += f"{indent}T {p} = ms_prob.p({i});\n"
+                    unpacked_now.add(p)
+                    unpacked_p = True
+            if not unpacked_p:
+                code += f"{indent}(void)ms_prob;\n"
         else:
-            # Source from function args x_in, u_in (and p_in)
+            # Source from function args x_in, u_in, p_in
             unpacked_x = False
             for i, s in enumerate(self.states):
-                if is_used(s):
-                    code += f"        T {s} = x_in({i});\n"
+                if should_unpack(s):
+                    code += f"{indent}T {s} = x_in({i});\n"
+                    unpacked_now.add(s)
                     unpacked_x = True
             if not unpacked_x:
-                code += "        (void)x_in;\n"
+                code += f"{indent}(void)x_in;\n"
 
             unpacked_u = False
             for i, u in enumerate(self.controls):
-                if is_used(u):
-                    code += f"        T {u} = u_in({i});\n"
+                if should_unpack(u):
+                    code += f"{indent}T {u} = u_in({i});\n"
+                    unpacked_now.add(u)
                     unpacked_u = True
             if not unpacked_u:
-                code += "        (void)u_in;\n"
+                code += f"{indent}(void)u_in;\n"
 
-            # Add parameter unpacking for continuous dynamics
             unpacked_p = False
             for i, p in enumerate(self.parameters):
-                if is_used(p):
-                    code += f"        T {p} = p_in({i});\n"
+                if should_unpack(p):
+                    code += f"{indent}T {p} = p_in({i});\n"
+                    unpacked_now.add(p)
                     unpacked_p = True
             if not unpacked_p:
-                code += "        (void)p_in;\n"
-        return code
+                code += f"{indent}(void)p_in;\n"
+        return code, unpacked_now
 
-    def _generate_assign_block(self, assignments, reduced):
+    def _generate_assign_block(self, owner, assignments, reduced, indent="        "):
         code = ""
         clear_names = [
             name
             for name, idx, rows, cols in assignments
-            if idx < len(reduced) and not self._packet_fully_assigned(reduced[idx], rows, cols)
+            if idx < len(reduced) and rows * cols > 0 and not self._packet_fully_assigned(reduced[idx], rows, cols)
         ]
         if clear_names:
             code += self._emit_clear_block(
-                "kp",
+                owner,
                 clear_names,
                 "Clear generated output packets; nonzero entries are assigned below.",
+                indent=indent,
             )
         for name, idx, rows, cols in assignments:
-            if idx >= len(reduced): continue
+            if idx >= len(reduced) or rows * cols == 0:
+                continue
             mat = reduced[idx]
-            code += f"\n        // {name}\n"
-            code += self._emit_sparse_packet_assign("kp", name, mat, rows, cols)
+            code += f"\n{indent}// {name}\n"
+            code += self._emit_sparse_packet_assign(owner, name, mat, rows, cols, indent=indent)
         return code
 
     @staticmethod
@@ -734,45 +762,26 @@ class OptimalControlModel:
                     code += f"{indent}if constexpr ({condition}) {owner}.{name}({r},{c}) += {sp.ccode(val)};\n"
         return code
 
-    def _generate_mode_hessian_packets(self, target_names, gn_mats, delta_mats, label_prefix=""):
-        code = self._emit_clear_block(
-            "kp",
-            target_names,
-            "Clear Hessian packets; nonzero entries are assigned below.",
-        )
-        for name, mat_gn, mat_delta in zip(target_names, gn_mats, delta_mats):
-            rows = mat_gn.shape[0]
-            cols = mat_gn.shape[1]
-            code += f"\n        // {label_prefix}{name} (Mode 0=GN, 1=Exact)\n"
-            code += self._emit_sparse_packet_assign("kp", name, mat_gn, rows, cols)
-            code += self._emit_sparse_packet_add_if("kp", name, mat_delta, rows, cols, "Mode == 1")
-        return code
-
     def _generate_special_constraint_preamble(self):
         code = "\n        // --- Special Constraints Pre-Calculation ---\n"
         for local_idx, info in enumerate(self.special_constraints):
             if info['type'] == 'quad_boundary_proj':
-                # Calculate Projection
                 x_vec = info['x']
                 c_vec = info['c']
                 Q_mat = info['Q']
                 diff = x_vec - c_vec
                 d2_expr = (diff.T * Q_mat * diff)[0]
-                
-                rhs_val = info['rhs'] # Usually a number or symbol
-                
+                rhs_val = info['rhs']
+
                 d2_name = f"d2_{local_idx}"
                 rhs_name = f"rhs_{local_idx}"
                 scale_name = f"scale_{local_idx}"
 
-                # Note: Declaring variables in outer scope to be visible to CSE expressions.
-                # Names must be unique because multiple projected constraints share a scope.
                 code += f"        T {d2_name} = {sp.ccode(d2_expr)};\n"
                 code += f"        T {rhs_name} = {sp.ccode(rhs_val)};\n"
                 code += f"        T {scale_name} = sqrt({rhs_name} / ({d2_name} + 1e-9));\n"
-                
+
                 for i, xp_sym in enumerate(info['xp_syms']):
-                    # xp_i = c_i + scale * (x_i - c_i)
                     offset_expr = x_vec[i] - c_vec[i]
                     code += f"        T {xp_sym} = {sp.ccode(c_vec[i])} + {scale_name} * ({sp.ccode(offset_expr)});\n"
         return code
@@ -780,60 +789,93 @@ class OptimalControlModel:
     def _terminal_substitutions(self):
         return {u: 0 for u in self.controls}
 
-    def _generate_terminal_constraints_body(self, x_vec, u_vec):
+    def _has_any_nonzero(self, mats):
+        for mat in mats:
+            for r in range(mat.shape[0]):
+                for c in range(mat.shape[1]):
+                    if self._is_nonzero_expr(self._matrix_entry(mat, mat.shape[0], mat.shape[1], r, c)):
+                        return True
+        return False
+
+    def _generate_values_body(self, terminal=False):
         nc = len(self.constraints)
-        nx = len(self.states)
-        nu = len(self.controls)
-        u_zero = self._terminal_substitutions()
-        terminal_exprs = [
-            sp.simplify(c.subs(u_zero)) if self.constraint_include_terminal[i] else sp.Integer(0)
-            for i, c in enumerate(self.constraints)
-        ]
-        g_terminal = sp.Matrix(terminal_exprs) if nc > 0 else sp.Matrix.zeros(0, 1)
-        C_terminal = g_terminal.jacobian(x_vec) if nc > 0 else sp.Matrix.zeros(0, nx)
-        D_terminal = g_terminal.jacobian(u_vec) if nc > 0 else sp.Matrix.zeros(0, nu)
+        u_zero = self._terminal_substitutions() if terminal else None
 
-        con_exprs = [g_terminal, C_terminal, D_terminal]
-        for info in self.special_constraints:
-            con_exprs.append(info['x'])
-            con_exprs.append(info['Q'])
-
-        code = ""
-        code += self._generate_unpack_block(source_kp=True, expressions=con_exprs)
-        code += self._generate_special_constraint_preamble()
-        code += "\n"
-        assign_con = [("g_val", 0, nc, 1), ("C", 1, nc, nx), ("D", 2, nc, nu)]
-        code += self._generate_assign_block(assign_con, [g_terminal, C_terminal, D_terminal])
-        return code
-
-    def _generate_true_constraints_body(self, terminal=False):
-        nc = len(self.true_constraints)
-        if nc == 0:
-            return "        (void)kp;\n"
-
-        exprs = self.true_constraints
+        objective_expr = self._total_objective(u_zero)
         if terminal:
-            u_zero = self._terminal_substitutions()
-            exprs = [
+            g_qp_list = [
                 sp.simplify(c.subs(u_zero)) if self.constraint_include_terminal[i] else sp.Integer(0)
-                for i, c in enumerate(exprs)
+                for i, c in enumerate(self.constraints)
             ]
+            g_true_list = [
+                sp.simplify(c.subs(u_zero)) if self.constraint_include_terminal[i] else sp.Integer(0)
+                for i, c in enumerate(self.true_constraints)
+            ]
+        else:
+            g_qp_list = list(self.constraints)
+            g_true_list = list(self.true_constraints)
 
-        g_true = sp.Matrix(exprs)
-        code = self._generate_unpack_block(source_kp=True, expressions=[g_true])
-        code += "\n"
-        code += self._generate_assign_block([("g_true", 0, nc, 1)], [g_true])
+        has_special = len(self.special_constraints) > 0 and nc > 0
+        unpack_exprs = [objective_expr]
+        if nc > 0:
+            unpack_exprs.extend(g_true_list)
+            if has_special:
+                unpack_exprs.extend(g_qp_list)
+                for info in self.special_constraints:
+                    unpack_exprs.extend([info['x'], info['Q'], info['c'], sp.sympify(info['rhs'])])
+
+        code = "        (void)ms_prob;\n"
+        unpack_code, _ = self._generate_unpack_block(source="stage", expressions=unpack_exprs)
+        code += unpack_code
+        if has_special:
+            code += self._generate_special_constraint_preamble()
+
+        obj_mat = sp.Matrix([objective_expr])
+        if nc == 0:
+            repl_val, reduced_val = sp.cse([obj_mat], symbols=sp.numbered_symbols("tmp_v"))
+            code += "\n"
+            code += self._emit_cse_assignments(repl_val)
+            code += f"        ms_iter.cost_unscaled = {sp.ccode(reduced_val[0][0])};\n"
+            code += "        ms_iter.cost = ms_iter.cost_unscaled;\n"
+        elif not has_special:
+            g_true_mat = sp.Matrix(g_true_list)
+            repl_val, reduced_val = sp.cse(
+                [obj_mat, g_true_mat], symbols=sp.numbered_symbols("tmp_v"))
+            code += "\n"
+            code += self._emit_cse_assignments(repl_val)
+            code += f"        ms_iter.cost_unscaled = {sp.ccode(reduced_val[0][0])};\n"
+            code += "        ms_iter.cost = ms_iter.cost_unscaled;\n"
+            code += self._generate_assign_block("ms_iter", [("g_unscaled", 1, nc, 1)], reduced_val)
+            code += "        ms_iter.g_true = ms_iter.g_unscaled;\n"
+            code += "        ms_iter.g_val = ms_iter.g_unscaled;\n"
+        else:
+            g_qp_mat = sp.Matrix(g_qp_list)
+            g_true_mat = sp.Matrix(g_true_list)
+            repl_val, reduced_val = sp.cse(
+                [obj_mat, g_qp_mat, g_true_mat], symbols=sp.numbered_symbols("tmp_v"))
+            code += "\n"
+            code += self._emit_cse_assignments(repl_val)
+            code += f"        ms_iter.cost_unscaled = {sp.ccode(reduced_val[0][0])};\n"
+            code += "        ms_iter.cost = ms_iter.cost_unscaled;\n"
+            code += self._generate_assign_block(
+                "ms_iter",
+                [("g_val", 1, nc, 1), ("g_unscaled", 2, nc, 1)],
+                reduced_val,
+            )
+            code += "        ms_iter.g_true = ms_iter.g_unscaled;\n"
+
+        if terminal:
+            code += "        ms_iter.f_resid.setZero();\n"
         return code
 
     def _generate_soc_constraints_body(self):
-        code = "        compute_qp_constraints(trial_kp);\n"
-        code += "        compute_true_constraints(trial_kp);\n"
+        code = "        eval_stage_values<T>(ms_trial, ms_prob);\n"
         projected = [
             info for info in self.special_constraints
             if info['type'] == 'quad_boundary_proj'
         ]
         if not projected:
-            code += "        (void)active_kp;\n"
+            code += "        (void)ms_active;\n"
             return code
 
         active_map = {}
@@ -841,17 +883,10 @@ class OptimalControlModel:
         active_used = set()
         trial_used = set()
 
-        def collect_symbols(expr, out):
-            if isinstance(expr, sp.MatrixBase):
-                for item in expr:
-                    collect_symbols(item, out)
-            elif hasattr(expr, 'free_symbols'):
-                out.update(expr.free_symbols)
-
         for info in projected:
-            for expr in (info['x'], info['Q'], info['c'], sp.sympify(info['rhs'])):
-                collect_symbols(expr, active_used)
-            collect_symbols(info['x'], trial_used)
+            active_used.update(
+                self._collect_free_symbols([info['x'], info['Q'], info['c'], sp.sympify(info['rhs'])]))
+            trial_used.update(self._collect_free_symbols([info['x']]))
 
         for sym in list(self.states) + list(self.controls) + list(self.parameters):
             active_sym = sp.symbols(f"soc_active_{sym.name}")
@@ -861,23 +896,23 @@ class OptimalControlModel:
 
         for i, sym in enumerate(self.states):
             if sym in active_used:
-                code += f"        T {active_map[sym]} = active_kp.x({i});\n"
+                code += f"        T {active_map[sym]} = ms_active.x({i});\n"
         for i, sym in enumerate(self.controls):
             if sym in active_used:
-                code += f"        T {active_map[sym]} = active_kp.u({i});\n"
+                code += f"        T {active_map[sym]} = ms_active.u({i});\n"
         for i, sym in enumerate(self.parameters):
             if sym in active_used:
-                code += f"        T {active_map[sym]} = active_kp.p({i});\n"
+                code += f"        T {active_map[sym]} = ms_prob.p({i});\n"
 
         for i, sym in enumerate(self.states):
             if sym in trial_used:
-                code += f"        T {trial_map[sym]} = trial_kp.x({i});\n"
+                code += f"        T {trial_map[sym]} = ms_trial.x({i});\n"
         for i, sym in enumerate(self.controls):
             if sym in trial_used:
-                code += f"        T {trial_map[sym]} = trial_kp.u({i});\n"
+                code += f"        T {trial_map[sym]} = ms_trial.u({i});\n"
         for i, sym in enumerate(self.parameters):
             if sym in trial_used:
-                code += f"        T {trial_map[sym]} = trial_kp.p({i});\n"
+                code += f"        T {trial_map[sym]} = ms_prob.p({i});\n"
 
         for local_idx, info in enumerate(projected):
             x_active = info['x'].xreplace(active_map)
@@ -907,30 +942,38 @@ class OptimalControlModel:
 
             grad_at_boundary = 2 * q_active * (xp_vec - c_active)
             soc_residual = -(grad_at_boundary.T * (x_trial - xp_vec))[0]
-            code += f"        trial_kp.g_val({info['index']}) = {sp.ccode(soc_residual)};\n"
+            code += f"        ms_trial.g_val({info['index']}) = {sp.ccode(soc_residual)};\n"
 
         return code
 
-    def _generate_terminal_cost_section(self, x_vec, u_vec):
+    def _generate_linearization_section(self, x_vec, u_vec, terminal=False):
         nx = len(self.states)
         nu = len(self.controls)
         nc = len(self.constraints)
         xu_vec = sp.Matrix.vstack(x_vec, u_vec)
-        u_zero = self._terminal_substitutions()
+        u_zero = self._terminal_substitutions() if terminal else None
 
-        objective_terminal = self._total_objective(u_zero)
-        general_objective_terminal = sp.simplify(sp.sympify(self.objective).subs(u_zero))
-        constraints_terminal = [
-            sp.simplify(c.subs(u_zero)) if self.constraint_include_terminal[i] else sp.Integer(0)
-            for i, c in enumerate(self.constraints)
-        ]
+        total_objective = self._total_objective(u_zero)
+        if terminal:
+            general_objective = sp.simplify(sp.sympify(self.objective).subs(u_zero))
+            con_list = [
+                sp.simplify(c.subs(u_zero)) if self.constraint_include_terminal[i] else sp.Integer(0)
+                for i, c in enumerate(self.constraints)
+            ]
+        else:
+            general_objective = sp.sympify(self.objective)
+            con_list = list(self.constraints)
 
-        grad_cost = sp.Matrix([objective_terminal]).jacobian(xu_vec).T
+        g_mat = sp.Matrix(con_list) if nc > 0 else sp.Matrix.zeros(0, 1)
+        C_expr = g_mat.jacobian(x_vec) if nc > 0 else sp.Matrix.zeros(0, nx)
+        D_expr = g_mat.jacobian(u_vec) if nc > 0 else sp.Matrix.zeros(0, nu)
+
+        grad_cost = sp.Matrix([total_objective]).jacobian(xu_vec).T
         q_grad = grad_cost[:nx, :]
         r_grad = grad_cost[nx:, :]
 
-        hess_cost_exact = sp.hessian(objective_terminal, xu_vec)
-        hess_cost_gn = sp.hessian(general_objective_terminal, xu_vec)
+        hess_cost_exact = sp.hessian(total_objective, xu_vec)
+        hess_cost_gn = sp.hessian(general_objective, xu_vec)
         hess_cost_gn += self._residual_gauss_newton_hessian(xu_vec, u_zero)
         hess_cost_delta = sp.simplify(hess_cost_exact - hess_cost_gn)
         Q_hess_gn = hess_cost_gn[:nx, :nx]
@@ -941,160 +984,109 @@ class OptimalControlModel:
         hess_con_total = sp.zeros(nx + nu, nx + nu)
         if nc > 0:
             for i in range(nc):
-                hess_con_total += lam_sym[i] * sp.hessian(constraints_terminal[i], xu_vec)
+                hess_con_total += lam_sym[i] * sp.hessian(con_list[i], xu_vec)
 
         hess_mode1_delta = sp.simplify(hess_cost_delta + hess_con_total)
         Q_hess_delta = hess_mode1_delta[:nx, :nx]
         R_hess_delta = hess_mode1_delta[nx:, nx:]
         H_hess_delta = hess_mode1_delta[nx:, :nx]
 
-        exprs = [
-            q_grad, r_grad, Q_hess_gn, R_hess_gn, H_hess_gn,
-            Q_hess_delta, R_hess_delta, H_hess_delta, objective_terminal
-        ]
+        base_packets = [q_grad, r_grad, Q_hess_gn, R_hess_gn, H_hess_gn, C_expr, D_expr]
+        base_syms = self._collect_free_symbols(base_packets)
+        needs_special_preamble = False
+        if self.special_constraints:
+            for info in self.special_constraints:
+                if any(xp in base_syms for xp in info['xp_syms']):
+                    needs_special_preamble = True
+                    break
+
+        unpack_exprs = list(base_packets)
+        if needs_special_preamble:
+            for info in self.special_constraints:
+                unpack_exprs.extend([info['x'], info['Q'], info['c'], sp.sympify(info['rhs'])])
+
+        repl_base, reduced_base = sp.cse(base_packets, symbols=sp.numbered_symbols("tmp_l"))
+
+        fn_name = "eval_terminal_linearization" if terminal else "eval_stage_linearization"
+        label_prefix = "terminal " if terminal else ""
 
         code = "template<typename T, int Mode>\n"
-        code += "    static void compute_terminal_cost_impl(KnotPoint<T,NX,NU,NC,NP>& kp) {\n"
-        code += self._generate_unpack_block(source_kp=True, expressions=exprs)
+        code += f"    static void {fn_name}(\n"
+        code += "        const StageIterate<T, NX, NU, NC>& ms_iter,\n"
+        code += "        const StageProblemData<T, NC, NP>& ms_prob,\n"
+        code += "        StageLinearization<T, NX, NU, NC>& ms_lin)\n"
+        code += "    {\n"
+        code += "        (void)ms_iter;\n"
+        code += "        (void)ms_prob;\n"
+        unpack_code, unpacked_base = self._generate_unpack_block(
+            source="stage", expressions=unpack_exprs)
+        code += unpack_code
+        if needs_special_preamble:
+            code += self._generate_special_constraint_preamble()
 
-        used_syms = set()
-        for expr in [Q_hess_delta, R_hess_delta, H_hess_delta]:
-            if hasattr(expr, 'free_symbols'):
-                used_syms.update(expr.free_symbols)
-        for i in range(nc):
-            s_lam = sp.symbols(f"lam_{i}")
-            if s_lam in used_syms:
-                code += f"        T lam_{i} = kp.lam({i});\n"
+        if repl_base:
+            code += "\n"
+            code += self._emit_cse_assignments(repl_base)
 
-        code += "\n"
+        if terminal:
+            code += self._emit_clear_block(
+                "ms_lin",
+                ["A", "B"],
+                "Terminal stage has no outgoing dynamics transition.",
+            )
+
         code += self._generate_assign_block(
-            [("q", 0, nx, 1), ("r", 1, nu, 1)],
-            [q_grad, r_grad],
+            "ms_lin",
+            [("q", 0, nx, 1), ("r", 1, nu, 1), ("C", 5, nc, nx), ("D", 6, nc, nu)],
+            reduced_base,
         )
 
-        code += self._generate_mode_hessian_packets(
-            ["Q", "R", "H"],
-            [Q_hess_gn, R_hess_gn, H_hess_gn],
-            [Q_hess_delta, R_hess_delta, H_hess_delta],
-            label_prefix="terminal ",
-        )
-
-        code += f"\n        kp.cost = {sp.ccode(objective_terminal)};\n"
-        code += "    }\n\n"
-        code += "    template<typename T>\n"
-        code += "    static void compute_terminal_cost_gn(KnotPoint<T,NX,NU,NC,NP>& kp) {\n"
-        code += "        compute_terminal_cost_impl<T, 0>(kp);\n"
-        code += "    }\n\n"
-        code += "    template<typename T>\n"
-        code += "    static void compute_terminal_cost_exact(KnotPoint<T,NX,NU,NC,NP>& kp) {\n"
-        code += "        compute_terminal_cost_impl<T, 1>(kp);\n"
-        code += "    }\n"
-        return code
-
-    def _generate_stage_cost_section(self, x_vec, u_vec):
-        nx = len(self.states)
-        nu = len(self.controls)
-        nc = len(self.constraints)
-        xu_vec = sp.Matrix.vstack(x_vec, u_vec)
-
-        total_objective = self._total_objective()
-        general_objective = sp.sympify(self.objective)
-
-        grad_cost = sp.Matrix([total_objective]).jacobian(xu_vec).T
-        q_grad = grad_cost[:nx, :]
-        r_grad = grad_cost[nx:, :]
-
-        # Mode 0 uses exact general-objective Hessian plus the residual
-        # Gauss-Newton term. Mode 1 adds residual second-order terms and
-        # constraint Hessians.
-        hess_cost_exact = sp.hessian(total_objective, xu_vec)
-        hess_cost_gn = sp.hessian(general_objective, xu_vec)
-        hess_cost_gn += self._residual_gauss_newton_hessian(xu_vec)
-        hess_cost_delta = sp.simplify(hess_cost_exact - hess_cost_gn)
-        Q_hess_gn = hess_cost_gn[:nx, :nx]
-        R_hess_gn = hess_cost_gn[nx:, nx:]
-        H_hess_gn = hess_cost_gn[nx:, :nx]
-
-        lam_sym = [sp.symbols(f"lam_{i}") for i in range(nc)]
-        hess_con_total = sp.zeros(nx + nu, nx + nu)
-        if nc > 0:
-            for i in range(nc):
-                hess_g_i = sp.hessian(self.constraints[i], xu_vec)
-                hess_con_total += lam_sym[i] * hess_g_i
-
-        hess_mode1_delta = sp.simplify(hess_cost_delta + hess_con_total)
-        Q_hess_delta = hess_mode1_delta[:nx, :nx]
-        R_hess_delta = hess_mode1_delta[nx:, nx:]
-        H_hess_delta = hess_mode1_delta[nx:, :nx]
-
-        repl_cost, reduced_cost = sp.cse(
-            [
-                q_grad, r_grad, Q_hess_gn, R_hess_gn, H_hess_gn,
-                Q_hess_delta, R_hess_delta, H_hess_delta, total_objective,
-            ],
-            symbols=sp.numbered_symbols("tmp_j"),
-        )
-
-        code_cost_impl = "template<typename T, int Mode>\n"
-        code_cost_impl += "    static void compute_cost_impl(KnotPoint<T,NX,NU,NC,NP>& kp) {\n"
-
-        # Determine symbols used in cost + constraint Hessians. Parameters used
-        # only in linear primal expressions disappear from derivatives and do
-        # not need unpacking here.
-        cost_exprs = [
-            q_grad, r_grad, Q_hess_gn, R_hess_gn, H_hess_gn,
-            Q_hess_delta, R_hess_delta, H_hess_delta, total_objective,
+        hess_targets = [
+            name for name, dim_r, dim_c in (("Q", nx, nx), ("R", nu, nu), ("H", nu, nx))
+            if dim_r * dim_c > 0
         ]
+        code += self._emit_clear_block(
+            "ms_lin",
+            hess_targets,
+            "Clear Hessian packets; nonzero entries are assigned below.",
+        )
+        for name, mat_gn in zip(("Q", "R", "H"), reduced_base[2:5]):
+            rows, cols = mat_gn.shape
+            if rows * cols == 0:
+                continue
+            code += f"\n        // {label_prefix}{name} (Mode 0=GN)\n"
+            code += self._emit_sparse_packet_assign("ms_lin", name, mat_gn, rows, cols)
 
-        code_unpack = self._generate_unpack_block(source_kp=True, expressions=cost_exprs)
-        if nc > 0:
-            hess_exprs = [Q_hess_delta, R_hess_delta, H_hess_delta]
-            used_syms = set()
-            for expr in hess_exprs:
-                if hasattr(expr, 'free_symbols'):
-                    used_syms.update(expr.free_symbols)
-
+        delta_packets = [Q_hess_delta, R_hess_delta, H_hess_delta]
+        if self._has_any_nonzero(delta_packets):
+            code += "\n        if constexpr (Mode == 1) {\n"
+            delta_unpack, _ = self._generate_unpack_block(
+                source="stage",
+                expressions=delta_packets,
+                already_unpacked=unpacked_base,
+                indent="            ",
+            )
+            code += delta_unpack
+            delta_syms = self._collect_free_symbols(delta_packets)
             for i in range(nc):
                 s_lam = sp.symbols(f"lam_{i}")
-                if s_lam in used_syms:
-                    code_unpack += f"        T lam_{i} = kp.lam({i});\n"
+                if s_lam in delta_syms:
+                    code += f"            T lam_{i} = ms_iter.lam({i});\n"
+            repl_delta, reduced_delta = sp.cse(
+                delta_packets, symbols=sp.numbered_symbols("tmp_le"))
+            if repl_delta:
+                code += self._emit_cse_assignments(repl_delta, indent="            ")
+            for name, mat_delta in zip(("Q", "R", "H"), reduced_delta):
+                rows, cols = mat_delta.shape
+                for r in range(rows):
+                    for c in range(cols):
+                        val = self._matrix_entry(mat_delta, rows, cols, r, c)
+                        if self._is_nonzero_expr(val):
+                            code += f"            ms_lin.{name}({r},{c}) += {sp.ccode(val)};\n"
+            code += "        }\n"
 
-        code_cse = "\n"
-        code_cse += self._emit_cse_assignments(repl_cost)
-
-        code_assign = ""
-        code_assign += self._generate_assign_block(
-            [("q", 0, nx, 1), ("r", 1, nu, 1)],
-            reduced_cost,
-        )
-        code_assign += self._generate_mode_hessian_packets(
-            ["Q", "R", "H"],
-            reduced_cost[2:5],
-            reduced_cost[5:8],
-        )
-        if len(reduced_cost) > 8:
-            code_assign += f"\n        kp.cost = {sp.ccode(reduced_cost[8])};\n"
-
-        code_cost_impl += code_unpack + code_cse + code_assign
-        code_cost_impl += "    }\n\n"
-
-        code_wrappers = "template<typename T>\n"
-        code_wrappers += "    static void compute_cost_gn(KnotPoint<T,NX,NU,NC,NP>& kp) {\n"
-        code_wrappers += "        compute_cost_impl<T, 0>(kp);\n"
-        code_wrappers += "    }\n\n"
-
-        code_wrappers += "    template<typename T>\n"
-        code_wrappers += "    static void compute_cost_exact(KnotPoint<T,NX,NU,NC,NP>& kp) {\n"
-        code_wrappers += "        compute_cost_impl<T, 1>(kp);\n"
-        code_wrappers += "    }\n\n"
-
-        # Default alias stays exact for backward compatibility.
-        code_wrappers += "    template<typename T>\n"
-        code_wrappers += "    static void compute_cost(KnotPoint<T,NX,NU,NC,NP>& kp) {\n"
-        code_wrappers += "        compute_cost_impl<T, 1>(kp);\n"
-        code_wrappers += "    }\n"
-
-        return code_cost_impl + code_wrappers, r_grad
+        code += "    }"
+        return code, r_grad
 
     def _generate_sparse_matmul(self, mat_symbol, non_zeros, input_name, output_name, R, C, common_dim):
         """
@@ -1339,8 +1331,8 @@ class OptimalControlModel:
         replacements, reduced_exprs = sp.cse(exprs_to_compute, symbols=sp.numbered_symbols("tmp_ric"))
         
         # 5. Generate C++ Code
-        code = ""
-        
+        code = "        (void)Vxx;\n        (void)Vx;\n        (void)ms_lin;\n        (void)ms_ric;\n"
+
         # 5.1 Load Data (Inputs)
         # Vxx
         for r in range(nx):
@@ -1349,40 +1341,39 @@ class OptimalControlModel:
         # Vx
         for r in range(nx):
             code += f"        T p_{r} = Vx({r});\n"
-            
+
         # A (Non-zeros)
         for r in range(nx):
             for c in range(nx):
                 if A_sym[r, c] != 0:
-                    code += f"        T A_{r}_{c} = kp.A({r},{c});\n"
-        
+                    code += f"        T A_{r}_{c} = ms_lin.A({r},{c});\n"
+
         # B (Non-zeros)
         for r in range(nx):
             for c in range(nu):
                 if B_sym[r, c] != 0:
-                    code += f"        T B_{r}_{c} = kp.B({r},{c});\n"
-                    
+                    code += f"        T B_{r}_{c} = ms_lin.B({r},{c});\n"
+
         code += "\n        // CSE Intermediate Variables\n"
         for sym, expr in replacements:
             code += f"        T {sym} = {sp.ccode(expr)};\n"
-            
+
         code += "\n        // Accumulate Results\n"
         for i, (name, r, c) in enumerate(targets):
             val = reduced_exprs[i]
-            # Accumulate: kp.Q_bar += val
-            code += f"        kp.{name}({r},{c}) += {sp.ccode(val)};\n"
-            
+            code += f"        ms_ric.{name}({r},{c}) += {sp.ccode(val)};\n"
+
         # 5.2 Fill Lower Triangles (Symmetry)
         code += "\n        // Fill Lower Triangles (Symmetry)\n"
         # Qxx
         for r in range(nx):
             for c in range(r + 1, nx):
-                code += f"        kp.Q_bar({c},{r}) = kp.Q_bar({r},{c});\n"
+                code += f"        ms_ric.Q_bar({c},{r}) = ms_ric.Q_bar({r},{c});\n"
         # Quu
         for r in range(nu):
             for c in range(r + 1, nu):
-                code += f"        kp.R_bar({c},{r}) = kp.R_bar({r},{c});\n"
-                
+                code += f"        ms_ric.R_bar({c},{r}) = ms_ric.R_bar({r},{c});\n"
+
         return code
 
     def _resolve_integrator_type(self, integrator_type):
@@ -1454,21 +1445,22 @@ class OptimalControlModel:
         )
 
         code = "    template<typename T>\n"
-        code += f"    static void {function_name}(KnotPoint<T,NX,NU,NC,NP>& kp) {{\n"
-        code += f"        kp.{target}.setZero();\n"
+        code += f"    static void {function_name}(StageProblemData<T, NC, NP>& ms_prob) {{\n"
+        code += f"        ms_prob.{target}.setZero();\n"
         weight_exprs = [sc['weight'] for sc in entries]
-        code += self._generate_unpack_block(source_kp=True, expressions=weight_exprs)
+        unpack_code, _ = self._generate_unpack_block(source="prob", expressions=weight_exprs)
+        code += unpack_code
         for sc in entries:
-            code += f"        kp.{target}({sc['index']}) = {sp.ccode(sc['weight'])};\n"
+            code += f"        ms_prob.{target}({sc['index']}) = {sp.ccode(sc['weight'])};\n"
         code += "    }\n"
         return code
 
     def _generate_soft_constraint_weights_section(self):
-        code = "    // --- 1.5 Update Soft Constraint Weights ---\n"
+        code = "    // --- Update Soft Constraint Weights ---\n"
         if not self.soft_constraints:
             code += "    template<typename T>\n"
-            code += "    static void update_soft_constraint_weights(KnotPoint<T,NX,NU,NC,NP>& kp) {\n"
-            code += "        (void)kp;\n"
+            code += "    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& ms_prob) {\n"
+            code += "        (void)ms_prob;\n"
             code += "    }\n"
             return code
 
@@ -1482,11 +1474,11 @@ class OptimalControlModel:
             code += "\n"
 
         code += "    template<typename T>\n"
-        code += "    static void update_soft_constraint_weights(KnotPoint<T,NX,NU,NC,NP>& kp) {\n"
+        code += "    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& ms_prob) {\n"
         if any_l1:
-            code += "        update_l1_soft_constraint_weights<T>(kp);\n"
+            code += "        update_l1_soft_constraint_weights<T>(ms_prob);\n"
         if any_l2:
-            code += "        update_l2_soft_constraint_weights<T>(kp);\n"
+            code += "        update_l2_soft_constraint_weights<T>(ms_prob);\n"
         code += "    }\n"
         return code
 
@@ -1506,10 +1498,15 @@ class OptimalControlModel:
         return code
 
     def _generate_continuous_dynamics_body(self, f_cont, nx):
-        code = self._generate_unpack_block(source_kp=False, expressions=f_cont)
+        unpack_code, _ = self._generate_unpack_block(source="args", expressions=f_cont)
+        repl_fc, reduced_fc = sp.cse([f_cont], symbols=sp.numbered_symbols("tmp_fc"))
+        code = unpack_code
+        if repl_fc:
+            code += "\n"
+            code += self._emit_cse_assignments(repl_fc)
         code += "\n        MSVec<T, NX> xdot;\n"
         for i in range(nx):
-            code += f"        xdot({i}) = {sp.ccode(f_cont[i])};\n"
+            code += f"        xdot({i}) = {sp.ccode(reduced_fc[0][i])};\n"
         code += "        return xdot;\n"
         return code
 
@@ -1587,10 +1584,15 @@ class OptimalControlModel:
         code += "            detail::reject_invalid_argument(\"Next(state) dynamics require IntegratorType::DISCRETE\");\n"
         code += "        }\n"
         code += "        (void)dt;\n"
-        code += self._generate_unpack_block(source_kp=False, expressions=x_next_direct)
+        unpack_code, _ = self._generate_unpack_block(source="args", expressions=x_next_direct)
+        repl_fd, reduced_fd = sp.cse([x_next_direct], symbols=sp.numbered_symbols("tmp_fd"))
+        code += unpack_code
+        if repl_fd:
+            code += "\n"
+            code += self._emit_cse_assignments(repl_fd)
         code += "\n        MSVec<T, NX> x_next;\n"
         for i in range(nx):
-            code += f"        x_next({i}) = {sp.ccode(x_next_direct[i])};\n"
+            code += f"        x_next({i}) = {sp.ccode(reduced_fd[0][i])};\n"
         code += "        return x_next;\n"
         return code
 
@@ -1636,37 +1638,37 @@ class OptimalControlModel:
         integrators['DISCRETE'] = x_next_direct
         return [(['DISCRETE'], integrators['DISCRETE'])]
 
-    def _generate_compute_dynamics_dispatch(self, groups, integrator_type, x_vec, u_vec, nx, nu):
+    def _generate_dynamics_linearization_dispatch(self, groups, integrator_type, x_vec, u_vec, nx, nu):
         code = ""
         if self.dynamics_mode == "dot":
             code = "        switch(type) {\n"
 
         target_A_expr = None
         target_B_expr = None
+        all_dyn_jac_exprs = []
 
         for labels, x_next_expr in groups:
             print(f"Generating derivatives for {labels}...")
 
             A_expr = x_next_expr.jacobian(x_vec)
             B_expr = x_next_expr.jacobian(u_vec)
+            all_dyn_jac_exprs.extend([A_expr, B_expr])
 
             if integrator_type in labels:
                 target_A_expr = A_expr
                 target_B_expr = B_expr
 
             repl_dyn, reduced_dyn = sp.cse(
-                [x_next_expr, A_expr, B_expr],
+                [A_expr, B_expr],
                 symbols=sp.numbered_symbols("tmp_d"),
             )
 
-            # Generate Case Statements. DISCRETE models are direct maps, so the
-            # runtime integrator enum and dt are intentionally ignored.
             if self.dynamics_mode == "dot":
                 for label in labels:
                     code += f"            case IntegratorType::{label}:\n"
                 code += "            {\n"
             else:
-                code += "        // Direct discrete dynamics generated from Next(state) equations.\n"
+                code += "        // Direct discrete dynamics Jacobians generated from Next(state) equations.\n"
                 code += "        if (type != IntegratorType::DISCRETE) {\n"
                 code += "            detail::reject_invalid_argument(\"Next(state) dynamics require IntegratorType::DISCRETE\");\n"
                 code += "        }\n"
@@ -1676,30 +1678,25 @@ class OptimalControlModel:
 
             if nx > 0:
                 mat = reduced_dyn[0]
-                for r in range(nx):
-                    val = mat[r]
-                    code += f"                kp.f_resid({r}) = {sp.ccode(val)};\n"
-
-                mat = reduced_dyn[1]
                 code += self._emit_clear_block(
-                    "kp",
+                    "ms_lin",
                     ["A"],
                     "Clear dynamics Jacobian A; nonzero entries are assigned below.",
                     indent="                ",
                 )
                 code += self._emit_sparse_packet_assign(
-                    "kp", "A", mat, nx, nx, indent="                ")
+                    "ms_lin", "A", mat, nx, nx, indent="                ")
 
             if nx > 0 and nu > 0:
-                mat = reduced_dyn[2]
+                mat = reduced_dyn[1]
                 code += self._emit_clear_block(
-                    "kp",
+                    "ms_lin",
                     ["B"],
                     "Clear dynamics Jacobian B; nonzero entries are assigned below.",
                     indent="                ",
                 )
                 code += self._emit_sparse_packet_assign(
-                    "kp", "B", mat, nx, nu, indent="                ")
+                    "ms_lin", "B", mat, nx, nu, indent="                ")
 
             if self.dynamics_mode == "dot":
                 code += "                return;\n"
@@ -1709,13 +1706,16 @@ class OptimalControlModel:
             code += "            case IntegratorType::EULER_IMPLICIT:\n"
             code += "            case IntegratorType::GAUSS_LEGENDRE_2:\n"
             code += "            case IntegratorType::GAUSS_LEGENDRE_4:\n"
-            code += "                detail::reject_invalid_argument(\"Implicit integrators require minisolver::detail::dispatch_compute_dynamics\");\n"
+            code += "                detail::reject_invalid_argument(\"Implicit integrators require minisolver::detail::dispatch_dynamics_linearization\");\n"
             code += "            case IntegratorType::DISCRETE:\n"
             code += "                detail::reject_invalid_argument(\"DISCRETE integrator requires Next(state) dynamics\");\n"
             code += "        }\n"
             code += "        detail::reject_invalid_argument(\"Unsupported integrator type\");"
 
-        return code, target_A_expr, target_B_expr
+        header = "        (void)ms_iter;\n        (void)ms_prob;\n        (void)ms_lin;\n        (void)dt;\n"
+        unpack_code, _ = self._generate_unpack_block(source="stage", expressions=all_dyn_jac_exprs)
+        full_code = header + unpack_code + "\n" + code
+        return full_code, target_A_expr, target_B_expr
 
     def _generate_continuous_jacobian_body(self, f_cont, x_vec, u_vec, nx, nu):
         print("Generating continuous Jacobians for implicit integrators...")
@@ -1727,7 +1727,7 @@ class OptimalControlModel:
             symbols=sp.numbered_symbols("tmp_jc"))
 
         jac_exprs = [Jx_cont, Ju_cont]
-        code = self._generate_unpack_block(source_kp=False, expressions=jac_exprs)
+        code, _ = self._generate_unpack_block(source="args", expressions=jac_exprs)
         code += "\n        ContinuousJacobians<T, NX, NU> jac;\n"
         code += self._emit_cse_assignments(repl_jac)
         code += self._emit_clear_block(
@@ -1812,10 +1812,6 @@ class OptimalControlModel:
         np_param = len(self.parameters)
         nc = len(self.constraints)
 
-        # Heuristic: Disable Fused Riccati if dimensions are very small,
-        # as the overhead of huge code generation might outweigh benefits,
-        # or if it's too large (compilation time).
-        # For now, default to True but warn if tiny.
         if use_fused_riccati and (nx <= 4):
              print(f"Note: Dimension NX={nx} is small. Fused Riccati might not be necessary, but enabling as requested.")
 
@@ -1826,68 +1822,34 @@ class OptimalControlModel:
         f_cont, x_next_direct = self._build_dynamics_expressions()
         groups = self._generate_integrator_groups(
             x_vec, u_vec, f_cont, x_next_direct, dt_sym)
-        code_compute_dyn_body, target_A_expr, target_B_expr = (
-            self._generate_compute_dynamics_dispatch(
+        code_eval_dyn_lin, target_A_expr, target_B_expr = (
+            self._generate_dynamics_linearization_dispatch(
                 groups, integrator_type, x_vec, u_vec, nx, nu)
         )
         code_continuous_section, Jx_cont, Ju_cont = self._generate_continuous_dynamics_section(
             f_cont, x_vec, u_vec, nx, nu)
 
-        # 3.5 Derivatives for Cost & Constraints (Independent of Integrator)
-        g_vec = sp.Matrix(self.constraints) if nc > 0 else sp.Matrix.zeros(0,1)
-        C_expr = g_vec.jacobian(x_vec) if nc > 0 else sp.Matrix.zeros(0, nx)
+        # 3. Values & Linearizations for Cost & Constraints
+        print("Optimizing expressions (CSE)...")
+        g_vec = sp.Matrix(self.constraints) if nc > 0 else sp.Matrix.zeros(0, 1)
         D_expr = g_vec.jacobian(u_vec) if nc > 0 else sp.Matrix.zeros(0, nu)
 
-        # CSE Constraints/Cost
-        print("Optimizing expressions (CSE)...")
-        repl_con, reduced_con = sp.cse([g_vec, C_expr, D_expr], symbols=sp.numbered_symbols("tmp_c"))
-        code_compute_cost, r_grad = self._generate_stage_cost_section(x_vec, u_vec)
-        
-        # 5. Code Construction
-        
         code_constants = self._generate_model_constants(
             nx, nu, nc, np_param, integrator_type)
         code_names = self._generate_name_arrays()
-
         code_integrate = self._generate_integrate_body(x_next_direct, nx)
-
-        # Compute Dynamics Body
-        # Note: Discrete dynamics depends on f_cont logic (and thus same symbols), 
-        # plus potentially x itself (x_next = x + ...).
-        # We pass f_cont and x_vec to be safe.
-        dyn_exprs = [f_cont, x_vec]
-        if self.dynamics_mode == "next":
-            dyn_exprs.append(x_next_direct)
-        code_compute_dyn = ""
-        code_compute_dyn += self._generate_unpack_block(source_kp=True, expressions=dyn_exprs)
-        code_compute_dyn += "\n"
-        code_compute_dyn += code_compute_dyn_body
-
-        # Compute Constraints Body
-        # Constraints depend on g_vec. 
-        # Special constraints might use x directly (e.g. quad boundary).
-        con_exprs = [g_vec]
-        for info in self.special_constraints:
-             con_exprs.append(info['x'])
-             con_exprs.append(info['Q']) # Q might be symbolic?
-             # c and rhs might be symbolic
-        
-        code_compute_con = ""
-        code_compute_con += self._generate_unpack_block(source_kp=True, expressions=con_exprs)
-        code_compute_con += self._generate_special_constraint_preamble()
-        code_compute_con += "\n"
-        code_compute_con += self._emit_cse_assignments(repl_con)
-        assign_con = [("g_val", 0, nc, 1), ("C", 1, nc, nx), ("D", 2, nc, nu)]
-        code_compute_con += self._generate_assign_block(assign_con, reduced_con)
-        code_compute_true_con = self._generate_true_constraints_body(terminal=False)
-        code_compute_terminal_con = self._generate_terminal_constraints_body(x_vec, u_vec)
-        code_compute_terminal_true_con = self._generate_true_constraints_body(terminal=True)
-        code_compute_soc_con = self._generate_soc_constraints_body()
         code_update_soft_weights = self._generate_soft_constraint_weights_section()
 
-        code_compute_terminal_cost = self._generate_terminal_cost_section(x_vec, u_vec)
-        
-        # [NEW] Generate Fused Riccati Kernel
+        code_eval_stage_values = self._generate_values_body(terminal=False)
+        code_eval_terminal_values = self._generate_values_body(terminal=True)
+        code_compute_soc_con = self._generate_soc_constraints_body()
+
+        code_eval_stage_lin, r_grad = self._generate_linearization_section(
+            x_vec, u_vec, terminal=False)
+        code_eval_terminal_lin, _ = self._generate_linearization_section(
+            x_vec, u_vec, terminal=True)
+
+        # 4. Generate Fused Riccati Kernel
         code_fused_riccati = ""
         if self.use_fused_riccati:
             implicit_integrators = {'EULER_IMPLICIT', 'GAUSS_LEGENDRE_2', 'GAUSS_LEGENDRE_4'}
@@ -1901,29 +1863,27 @@ class OptimalControlModel:
                     print(f"Warning: Failed to generate implicit sparse Riccati kernel: {e}")
             elif target_A_expr is not None:
                 try:
-                    # Use the specified integrator expressions
-                    code_fused_riccati = self._generate_fused_riccati_step(target_A_expr, target_B_expr, nx, nu)
+                    code_fused_riccati = self._generate_fused_riccati_step(
+                        target_A_expr, target_B_expr, nx, nu)
                 except Exception as e:
                     print(f"Warning: Failed to generate fused kernel: {e}")
             else:
                 print(f"Warning: Integrator type '{integrator_type}' not found in generated groups. Fused Riccati Kernel will be empty.")
 
-        # 6. Read Template & Replace
+        # 5. Read Template & Replace
         content = self._render_model_header({
             "MODEL_NAME": self.name,
             "CONSTANTS": code_constants,
             "NAME_ARRAYS": code_names,
             "CONTINUOUS_DYNAMICS_SECTION": code_continuous_section,
             "INTEGRATE_BODY": code_integrate,
-            "COMPUTE_DYNAMICS_BODY": code_compute_dyn,
             "UPDATE_SOFT_CONSTRAINT_WEIGHTS_SECTION": code_update_soft_weights,
-            "COMPUTE_CONSTRAINTS_BODY": code_compute_con,
-            "COMPUTE_TRUE_CONSTRAINTS_BODY": code_compute_true_con,
-            "COMPUTE_TERMINAL_CONSTRAINTS_BODY": code_compute_terminal_con,
-            "COMPUTE_TERMINAL_TRUE_CONSTRAINTS_BODY": code_compute_terminal_true_con,
+            "EVAL_STAGE_VALUES_BODY": code_eval_stage_values,
+            "EVAL_TERMINAL_VALUES_BODY": code_eval_terminal_values,
             "COMPUTE_SOC_CONSTRAINTS_BODY": code_compute_soc_con,
-            "COMPUTE_COST_SECTION": code_compute_cost,
-            "COMPUTE_TERMINAL_COST_SECTION": code_compute_terminal_cost,
+            "EVAL_DYNAMICS_LINEARIZATION_BODY": code_eval_dyn_lin,
+            "EVAL_STAGE_LINEARIZATION_SECTION": code_eval_stage_lin,
+            "EVAL_TERMINAL_LINEARIZATION_SECTION": code_eval_terminal_lin,
         }, code_fused_riccati)
 
         terminal_D_expr = sp.zeros(nc, nu)
@@ -1934,5 +1894,5 @@ class OptimalControlModel:
                         terminal_D_expr[r, c] = D_expr[r, c]
         self._warn_terminal_control_projection(r_grad, terminal_D_expr, nu, nc)
 
-        # 7. Write Output
+        # 6. Write Output
         self._write_generated_header(output_dir, content)

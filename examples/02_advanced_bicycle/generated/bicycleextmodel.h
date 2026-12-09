@@ -1,12 +1,12 @@
 #pragma once
 #include "minisolver/core/error_policy.h"
-#include "minisolver/core/types.h"
 #include "minisolver/core/solver_options.h"
-#include "minisolver/matrix/matrix_defs.h"
+#include "minisolver/core/types.h"
 #include "minisolver/integrator/numerical_jacobian.h"
-#include <cstdint>
-#include <cmath>
+#include "minisolver/matrix/matrix_defs.h"
 #include <array>
+#include <cmath>
+#include <cstdint>
 
 namespace minisolver {
 
@@ -17,7 +17,7 @@ struct BicycleExtModel {
     static const int NC=10;
     static const int NP=15;
 
-    static constexpr std::uint64_t model_fingerprint = 0x0bb6d4663d444a97ull;
+    static constexpr std::uint64_t model_fingerprint = 0xfdc9eba037df0f4full;
 
     static constexpr IntegratorType generated_integrator = IntegratorType::RUNGE_KUTTA_4;
 
@@ -125,7 +125,7 @@ struct BicycleExtModel {
 
     }
 
-    // --- Integrator Interface ---
+    // --- Standalone Integrator Interface ---
     template<typename T>
     static MSVec<T, NX> integrate(
         const MSVec<T, NX>& x_in,
@@ -168,53 +168,157 @@ struct BicycleExtModel {
 
     }
 
-    // --- 1. Compute Dynamics (f_resid, A, B) ---
+    // --- Update Soft Constraint Weights ---
     template<typename T>
-    static void compute_dynamics(KnotPoint<T,NX,NU,NC,NP>& kp, IntegratorType type, double dt) {
-        T x = kp.x(0);
-        T y = kp.x(1);
-        T theta = kp.x(2);
-        T kappa = kp.x(3);
-        T v = kp.x(4);
-        T a = kp.x(5);
-        T dkappa = kp.u(0);
-        T jerk = kp.u(1);
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& ms_prob) {
+        (void)ms_prob;
+    }
+
+
+    // --- 1. Value-Only Evaluation (Stage & Terminal) ---
+    template<typename T>
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob)
+    {
+        (void)ms_prob;
+        T x = ms_iter.x(0);
+        T y = ms_iter.x(1);
+        T theta = ms_iter.x(2);
+        T kappa = ms_iter.x(3);
+        T v = ms_iter.x(4);
+        T a = ms_iter.x(5);
+        T dkappa = ms_iter.u(0);
+        T jerk = ms_iter.u(1);
+        T v_ref = ms_prob.p(0);
+        T x_ref = ms_prob.p(1);
+        T y_ref = ms_prob.p(2);
+        T w_pos = ms_prob.p(8);
+        T w_vel = ms_prob.p(9);
+        T w_theta = ms_prob.p(10);
+        T w_kappa = ms_prob.p(11);
+        T w_a = ms_prob.p(12);
+        T w_dkappa = ms_prob.p(13);
+        T w_jerk = ms_prob.p(14);
+
+        ms_iter.cost_unscaled = pow(a, 2)*w_a + pow(dkappa, 2)*w_dkappa + pow(jerk, 2)*w_jerk + pow(kappa, 2)*w_kappa + pow(theta, 2)*w_theta + w_pos*(pow(x - x_ref, 2) + pow(y - y_ref, 2)) + w_vel*pow(v - v_ref, 2);
+        ms_iter.cost = ms_iter.cost_unscaled;
+
+        // g_unscaled
+        ms_iter.g_unscaled(0,0) = v - 15.0;
+        ms_iter.g_unscaled(1,0) = -v;
+        ms_iter.g_unscaled(2,0) = a - 5.0;
+        ms_iter.g_unscaled(3,0) = -a - 5.0;
+        ms_iter.g_unscaled(4,0) = kappa - 0.5;
+        ms_iter.g_unscaled(5,0) = -kappa - 0.5;
+        ms_iter.g_unscaled(6,0) = jerk - 50.0;
+        ms_iter.g_unscaled(7,0) = -jerk - 50.0;
+        ms_iter.g_unscaled(8,0) = dkappa - 2.0;
+        ms_iter.g_unscaled(9,0) = -dkappa - 2.0;
+        ms_iter.g_true = ms_iter.g_unscaled;
+        ms_iter.g_val = ms_iter.g_unscaled;
+
+    }
+
+    template<typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob)
+    {
+        (void)ms_prob;
+        T x = ms_iter.x(0);
+        T y = ms_iter.x(1);
+        T theta = ms_iter.x(2);
+        T kappa = ms_iter.x(3);
+        T v = ms_iter.x(4);
+        T a = ms_iter.x(5);
+        T v_ref = ms_prob.p(0);
+        T x_ref = ms_prob.p(1);
+        T y_ref = ms_prob.p(2);
+        T w_pos = ms_prob.p(8);
+        T w_vel = ms_prob.p(9);
+        T w_theta = ms_prob.p(10);
+        T w_kappa = ms_prob.p(11);
+        T w_a = ms_prob.p(12);
+
+        ms_iter.cost_unscaled = pow(a, 2)*w_a + pow(kappa, 2)*w_kappa + pow(theta, 2)*w_theta + w_pos*(pow(x - x_ref, 2) + pow(y - y_ref, 2)) + w_vel*pow(v - v_ref, 2);
+        ms_iter.cost = ms_iter.cost_unscaled;
+
+        // g_unscaled
+        ms_iter.g_unscaled(0,0) = v - 15.0;
+        ms_iter.g_unscaled(1,0) = -v;
+        ms_iter.g_unscaled(2,0) = a - 5.0;
+        ms_iter.g_unscaled(3,0) = -a - 5.0;
+        ms_iter.g_unscaled(4,0) = kappa - 0.5;
+        ms_iter.g_unscaled(5,0) = -kappa - 0.5;
+        ms_iter.g_unscaled(6,0) = -50.0;
+        ms_iter.g_unscaled(7,0) = -50.0;
+        ms_iter.g_unscaled(8,0) = -2.0;
+        ms_iter.g_unscaled(9,0) = -2.0;
+        ms_iter.g_true = ms_iter.g_unscaled;
+        ms_iter.g_val = ms_iter.g_unscaled;
+        ms_iter.f_resid.setZero();
+
+    }
+
+    // --- 1.5 SOC Trial Constraint Residuals ---
+    template<typename T>
+    static void compute_soc_constraints(
+        const StageIterate<T, NX, NU, NC>& ms_active,
+        const StageProblemData<T, NC, NP>& ms_prob,
+        StageIterate<T, NX, NU, NC>& ms_trial)
+    {
+        eval_stage_values<T>(ms_trial, ms_prob);
+        (void)ms_active;
+
+    }
+
+    // --- 2. Discrete Dynamics Linearization (A, B) ---
+    template<typename T>
+    static void eval_dynamics_linearization(
+        const StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob,
+        IntegratorType type,
+        double dt,
+        StageLinearization<T, NX, NU, NC>& ms_lin)
+    {
+        (void)ms_iter;
+        (void)ms_prob;
+        (void)ms_lin;
+        (void)dt;
+        T theta = ms_iter.x(2);
+        T kappa = ms_iter.x(3);
+        T v = ms_iter.x(4);
+        T a = ms_iter.x(5);
+        T dkappa = ms_iter.u(0);
+        T jerk = ms_iter.u(1);
 
         switch(type) {
             case IntegratorType::EULER_EXPLICIT:
             {
-                T tmp_d0 = dt*cos(theta);
-                T tmp_d1 = tmp_d0*v;
-                T tmp_d2 = dt*sin(theta);
-                T tmp_d3 = tmp_d2*v;
-                T tmp_d4 = dt*v;
-                kp.f_resid(0) = tmp_d1 + x;
-                kp.f_resid(1) = tmp_d3 + y;
-                kp.f_resid(2) = kappa*tmp_d4 + theta;
-                kp.f_resid(3) = dkappa*dt + kappa;
-                kp.f_resid(4) = a*dt + v;
-                kp.f_resid(5) = a + dt*jerk;
+                T tmp_d0 = dt*sin(theta);
+                T tmp_d1 = dt*cos(theta);
 
                 // Clear dynamics Jacobian A; nonzero entries are assigned below.
-                kp.A.setZero();
-                kp.A(0,0) = 1;
-                kp.A(0,2) = -tmp_d3;
-                kp.A(0,4) = tmp_d0;
-                kp.A(1,1) = 1;
-                kp.A(1,2) = tmp_d1;
-                kp.A(1,4) = tmp_d2;
-                kp.A(2,2) = 1;
-                kp.A(2,3) = tmp_d4;
-                kp.A(2,4) = dt*kappa;
-                kp.A(3,3) = 1;
-                kp.A(4,4) = 1;
-                kp.A(4,5) = dt;
-                kp.A(5,5) = 1;
+                ms_lin.A.setZero();
+                ms_lin.A(0,0) = 1;
+                ms_lin.A(0,2) = -tmp_d0*v;
+                ms_lin.A(0,4) = tmp_d1;
+                ms_lin.A(1,1) = 1;
+                ms_lin.A(1,2) = tmp_d1*v;
+                ms_lin.A(1,4) = tmp_d0;
+                ms_lin.A(2,2) = 1;
+                ms_lin.A(2,3) = dt*v;
+                ms_lin.A(2,4) = dt*kappa;
+                ms_lin.A(3,3) = 1;
+                ms_lin.A(4,4) = 1;
+                ms_lin.A(4,5) = dt;
+                ms_lin.A(5,5) = 1;
 
                 // Clear dynamics Jacobian B; nonzero entries are assigned below.
-                kp.B.setZero();
-                kp.B(3,0) = dt;
-                kp.B(5,1) = dt;
+                ms_lin.B.setZero();
+                ms_lin.B(3,0) = dt;
+                ms_lin.B(5,1) = dt;
                 return;
             }
             case IntegratorType::RUNGE_KUTTA_2:
@@ -222,486 +326,312 @@ struct BicycleExtModel {
                 T tmp_d0 = 0.5*dt;
                 T tmp_d1 = a*tmp_d0 + v;
                 T tmp_d2 = kappa*tmp_d0*v + theta;
-                T tmp_d3 = cos(tmp_d2);
-                T tmp_d4 = dt*tmp_d1*tmp_d3;
-                T tmp_d5 = sin(tmp_d2);
-                T tmp_d6 = dt*tmp_d5;
+                T tmp_d3 = sin(tmp_d2);
+                T tmp_d4 = dt*tmp_d3;
+                T tmp_d5 = 0.5*pow(dt, 2);
+                T tmp_d6 = tmp_d3*tmp_d5;
                 T tmp_d7 = tmp_d1*tmp_d6;
-                T tmp_d8 = dkappa*dt;
-                T tmp_d9 = kappa + 0.5*tmp_d8;
-                T tmp_d10 = dt*tmp_d1;
-                T tmp_d11 = dt*jerk;
-                T tmp_d12 = 0.5*pow(dt, 2);
-                T tmp_d13 = tmp_d12*tmp_d5;
-                T tmp_d14 = tmp_d1*tmp_d13;
-                T tmp_d15 = tmp_d12*tmp_d3;
-                T tmp_d16 = tmp_d1*tmp_d15;
-                kp.f_resid(0) = tmp_d4 + x;
-                kp.f_resid(1) = tmp_d7 + y;
-                kp.f_resid(2) = theta + tmp_d10*tmp_d9;
-                kp.f_resid(3) = kappa + tmp_d8;
-                kp.f_resid(4) = dt*(a + 0.5*tmp_d11) + v;
-                kp.f_resid(5) = a + tmp_d11;
+                T tmp_d8 = cos(tmp_d2);
+                T tmp_d9 = tmp_d5*tmp_d8;
+                T tmp_d10 = tmp_d1*tmp_d9;
+                T tmp_d11 = dkappa*tmp_d0 + kappa;
 
                 // Clear dynamics Jacobian A; nonzero entries are assigned below.
-                kp.A.setZero();
-                kp.A(0,0) = 1;
-                kp.A(0,2) = -tmp_d7;
-                kp.A(0,3) = -tmp_d14*v;
-                kp.A(0,4) = dt*tmp_d3 - kappa*tmp_d14;
-                kp.A(0,5) = tmp_d15;
-                kp.A(1,1) = 1;
-                kp.A(1,2) = tmp_d4;
-                kp.A(1,3) = tmp_d16*v;
-                kp.A(1,4) = kappa*tmp_d16 + tmp_d6;
-                kp.A(1,5) = tmp_d13;
-                kp.A(2,2) = 1;
-                kp.A(2,3) = tmp_d10;
-                kp.A(2,4) = dt*tmp_d9;
-                kp.A(2,5) = tmp_d12*tmp_d9;
-                kp.A(3,3) = 1;
-                kp.A(4,4) = 1;
-                kp.A(4,5) = dt;
-                kp.A(5,5) = 1;
+                ms_lin.A.setZero();
+                ms_lin.A(0,0) = 1;
+                ms_lin.A(0,2) = -tmp_d1*tmp_d4;
+                ms_lin.A(0,3) = -tmp_d7*v;
+                ms_lin.A(0,4) = dt*tmp_d8 - kappa*tmp_d7;
+                ms_lin.A(0,5) = tmp_d9;
+                ms_lin.A(1,1) = 1;
+                ms_lin.A(1,2) = dt*tmp_d1*tmp_d8;
+                ms_lin.A(1,3) = tmp_d10*v;
+                ms_lin.A(1,4) = kappa*tmp_d10 + tmp_d4;
+                ms_lin.A(1,5) = tmp_d6;
+                ms_lin.A(2,2) = 1;
+                ms_lin.A(2,3) = dt*tmp_d1;
+                ms_lin.A(2,4) = dt*tmp_d11;
+                ms_lin.A(2,5) = tmp_d11*tmp_d5;
+                ms_lin.A(3,3) = 1;
+                ms_lin.A(4,4) = 1;
+                ms_lin.A(4,5) = dt;
+                ms_lin.A(5,5) = 1;
 
                 // Clear dynamics Jacobian B; nonzero entries are assigned below.
-                kp.B.setZero();
-                kp.B(2,0) = tmp_d1*tmp_d12;
-                kp.B(3,0) = dt;
-                kp.B(4,1) = tmp_d12;
-                kp.B(5,1) = dt;
+                ms_lin.B.setZero();
+                ms_lin.B(2,0) = tmp_d1*tmp_d5;
+                ms_lin.B(3,0) = dt;
+                ms_lin.B(4,1) = tmp_d5;
+                ms_lin.B(5,1) = dt;
                 return;
             }
             case IntegratorType::RUNGE_KUTTA_4:
             {
-                T tmp_d0 = cos(theta);
+                T tmp_d0 = sin(theta);
                 T tmp_d1 = 0.5*dt;
                 T tmp_d2 = a*tmp_d1 + v;
-                T tmp_d3 = kappa*v;
-                T tmp_d4 = theta + tmp_d1*tmp_d3;
-                T tmp_d5 = cos(tmp_d4);
-                T tmp_d6 = 2*tmp_d5;
-                T tmp_d7 = dt*(a + jerk*tmp_d1);
-                T tmp_d8 = 0.5*tmp_d7 + v;
-                T tmp_d9 = dkappa*dt;
-                T tmp_d10 = kappa + 0.5*tmp_d9;
-                T tmp_d11 = tmp_d10*tmp_d2;
-                T tmp_d12 = theta + tmp_d1*tmp_d11;
-                T tmp_d13 = cos(tmp_d12);
-                T tmp_d14 = 2*tmp_d13;
-                T tmp_d15 = tmp_d7 + v;
-                T tmp_d16 = tmp_d10*tmp_d8;
-                T tmp_d17 = dt*tmp_d16 + theta;
-                T tmp_d18 = cos(tmp_d17);
-                T tmp_d19 = tmp_d15*tmp_d18;
-                T tmp_d20 = 0.16666666666666666*dt;
-                T tmp_d21 = tmp_d20*(tmp_d0*v + tmp_d14*tmp_d8 + tmp_d19 + tmp_d2*tmp_d6);
-                T tmp_d22 = sin(theta);
-                T tmp_d23 = sin(tmp_d4);
-                T tmp_d24 = 2*tmp_d23;
-                T tmp_d25 = sin(tmp_d12);
-                T tmp_d26 = 2*tmp_d25;
-                T tmp_d27 = sin(tmp_d17);
-                T tmp_d28 = tmp_d15*tmp_d27;
-                T tmp_d29 = tmp_d2*tmp_d24 + tmp_d22*v + tmp_d26*tmp_d8 + tmp_d28;
-                T tmp_d30 = kappa + tmp_d9;
-                T tmp_d31 = 1.0*dt;
-                T tmp_d32 = tmp_d23*tmp_d31;
-                T tmp_d33 = tmp_d2*tmp_d32;
-                T tmp_d34 = tmp_d25*tmp_d31;
-                T tmp_d35 = tmp_d2*tmp_d8;
-                T tmp_d36 = dt*tmp_d8;
-                T tmp_d37 = dt*tmp_d10;
-                T tmp_d38 = tmp_d31*tmp_d5;
-                T tmp_d39 = tmp_d13*tmp_d31;
-                T tmp_d40 = 0.5*pow(dt, 2);
-                T tmp_d41 = tmp_d25*tmp_d40;
-                T tmp_d42 = tmp_d10*tmp_d40;
-                T tmp_d43 = tmp_d2*tmp_d38;
-                T tmp_d44 = tmp_d13*tmp_d40;
-                T tmp_d45 = tmp_d40*tmp_d8;
-                T tmp_d46 = 0.25*pow(dt, 3)*tmp_d10;
-                kp.f_resid(0) = tmp_d21 + x;
-                kp.f_resid(1) = tmp_d20*tmp_d29 + y;
-                kp.f_resid(2) = theta + tmp_d20*(2*tmp_d11 + tmp_d15*tmp_d30 + 2*tmp_d16 + tmp_d3);
-                kp.f_resid(3) = kappa + 1.0*tmp_d9;
-                kp.f_resid(4) = tmp_d20*(6*a + 3.0*dt*jerk) + v;
-                kp.f_resid(5) = a + jerk*tmp_d31;
+                T tmp_d3 = kappa*tmp_d1*v + theta;
+                T tmp_d4 = sin(tmp_d3);
+                T tmp_d5 = 2*tmp_d4;
+                T tmp_d6 = dt*(a + jerk*tmp_d1);
+                T tmp_d7 = 0.5*tmp_d6 + v;
+                T tmp_d8 = dkappa*dt;
+                T tmp_d9 = kappa + 0.5*tmp_d8;
+                T tmp_d10 = theta + tmp_d1*tmp_d2*tmp_d9;
+                T tmp_d11 = sin(tmp_d10);
+                T tmp_d12 = 2*tmp_d11;
+                T tmp_d13 = tmp_d6 + v;
+                T tmp_d14 = dt*tmp_d9;
+                T tmp_d15 = theta + tmp_d14*tmp_d7;
+                T tmp_d16 = sin(tmp_d15);
+                T tmp_d17 = tmp_d13*tmp_d16;
+                T tmp_d18 = 0.16666666666666666*dt;
+                T tmp_d19 = 1.0*dt;
+                T tmp_d20 = tmp_d19*tmp_d4;
+                T tmp_d21 = tmp_d2*tmp_d20;
+                T tmp_d22 = tmp_d11*tmp_d19;
+                T tmp_d23 = tmp_d22*tmp_d7;
+                T tmp_d24 = tmp_d17*tmp_d7;
+                T tmp_d25 = cos(theta);
+                T tmp_d26 = cos(tmp_d3);
+                T tmp_d27 = 2*tmp_d26;
+                T tmp_d28 = cos(tmp_d10);
+                T tmp_d29 = 2*tmp_d28;
+                T tmp_d30 = cos(tmp_d15);
+                T tmp_d31 = tmp_d19*tmp_d26;
+                T tmp_d32 = tmp_d19*tmp_d28;
+                T tmp_d33 = dt*tmp_d30;
+                T tmp_d34 = 0.5*pow(dt, 2);
+                T tmp_d35 = tmp_d11*tmp_d34;
+                T tmp_d36 = tmp_d7*tmp_d9;
+                T tmp_d37 = tmp_d34*tmp_d9;
+                T tmp_d38 = tmp_d13*tmp_d30;
+                T tmp_d39 = tmp_d2*tmp_d31;
+                T tmp_d40 = tmp_d2*tmp_d7;
+                T tmp_d41 = tmp_d13*tmp_d33;
+                T tmp_d42 = tmp_d28*tmp_d34;
+                T tmp_d43 = kappa + tmp_d8;
+                T tmp_d44 = 0.25*pow(dt, 3)*tmp_d9;
 
                 // Clear dynamics Jacobian A; nonzero entries are assigned below.
-                kp.A.setZero();
-                kp.A(0,0) = 1;
-                kp.A(0,2) = -tmp_d20*tmp_d29;
-                kp.A(0,3) = tmp_d20*(-tmp_d28*tmp_d36 - tmp_d33*v - tmp_d34*tmp_d35);
-                kp.A(0,4) = tmp_d20*(-kappa*tmp_d33 + tmp_d0 + tmp_d14 - tmp_d16*tmp_d34 + tmp_d18 - tmp_d28*tmp_d37 + tmp_d6);
-                kp.A(0,5) = tmp_d20*(dt*tmp_d18 - tmp_d16*tmp_d41 - tmp_d28*tmp_d42 + tmp_d38 + tmp_d39);
-                kp.A(1,1) = 1;
-                kp.A(1,2) = tmp_d21;
-                kp.A(1,3) = tmp_d20*(tmp_d19*tmp_d36 + tmp_d35*tmp_d39 + tmp_d43*v);
-                kp.A(1,4) = tmp_d20*(kappa*tmp_d43 + tmp_d16*tmp_d39 + tmp_d19*tmp_d37 + tmp_d22 + tmp_d24 + tmp_d26 + tmp_d27);
-                kp.A(1,5) = tmp_d20*(dt*tmp_d27 + tmp_d16*tmp_d44 + tmp_d19*tmp_d42 + tmp_d32 + tmp_d34);
-                kp.A(2,2) = 1;
-                kp.A(2,3) = tmp_d20*(a*tmp_d31 + 2.0*tmp_d7 + 6*v);
-                kp.A(2,4) = tmp_d20*(6*kappa + 3.0*tmp_d9);
-                kp.A(2,5) = tmp_d20*(dt*tmp_d30 + 2.0*tmp_d37);
-                kp.A(3,3) = 1;
-                kp.A(4,4) = 1;
-                kp.A(4,5) = tmp_d31;
-                kp.A(5,5) = 1;
+                ms_lin.A.setZero();
+                ms_lin.A(0,0) = 1;
+                ms_lin.A(0,2) = tmp_d18*(-tmp_d0*v - tmp_d12*tmp_d7 - tmp_d17 - tmp_d2*tmp_d5);
+                ms_lin.A(0,3) = tmp_d18*(-dt*tmp_d24 - tmp_d2*tmp_d23 - tmp_d21*v);
+                ms_lin.A(0,4) = tmp_d18*(-kappa*tmp_d21 - tmp_d14*tmp_d17 - tmp_d23*tmp_d9 + tmp_d25 + tmp_d27 + tmp_d29 + tmp_d30);
+                ms_lin.A(0,5) = tmp_d18*(-tmp_d17*tmp_d37 + tmp_d31 + tmp_d32 + tmp_d33 - tmp_d35*tmp_d36);
+                ms_lin.A(1,1) = 1;
+                ms_lin.A(1,2) = tmp_d18*(tmp_d2*tmp_d27 + tmp_d25*v + tmp_d29*tmp_d7 + tmp_d38);
+                ms_lin.A(1,3) = tmp_d18*(tmp_d32*tmp_d40 + tmp_d39*v + tmp_d41*tmp_d7);
+                ms_lin.A(1,4) = tmp_d18*(kappa*tmp_d39 + tmp_d0 + tmp_d12 + tmp_d16 + tmp_d32*tmp_d36 + tmp_d41*tmp_d9 + tmp_d5);
+                ms_lin.A(1,5) = tmp_d18*(dt*tmp_d16 + tmp_d20 + tmp_d22 + tmp_d36*tmp_d42 + tmp_d37*tmp_d38);
+                ms_lin.A(2,2) = 1;
+                ms_lin.A(2,3) = tmp_d18*(a*tmp_d19 + 2.0*tmp_d6 + 6*v);
+                ms_lin.A(2,4) = tmp_d18*(6*kappa + 3.0*tmp_d8);
+                ms_lin.A(2,5) = tmp_d18*(dt*tmp_d43 + 2.0*tmp_d14);
+                ms_lin.A(3,3) = 1;
+                ms_lin.A(4,4) = 1;
+                ms_lin.A(4,5) = tmp_d19;
+                ms_lin.A(5,5) = 1;
 
                 // Clear dynamics Jacobian B; nonzero entries are assigned below.
-                kp.B.setZero();
-                kp.B(0,0) = tmp_d20*(-tmp_d28*tmp_d45 - tmp_d35*tmp_d41);
-                kp.B(0,1) = tmp_d20*(tmp_d18*tmp_d40 - tmp_d28*tmp_d46 + tmp_d44);
-                kp.B(1,0) = tmp_d20*(tmp_d19*tmp_d45 + tmp_d35*tmp_d44);
-                kp.B(1,1) = tmp_d20*(tmp_d19*tmp_d46 + tmp_d27*tmp_d40 + tmp_d41);
-                kp.B(2,0) = tmp_d20*(dt*tmp_d15 + tmp_d2*tmp_d31 + tmp_d31*tmp_d8);
-                kp.B(2,1) = tmp_d20*(tmp_d30*tmp_d40 + tmp_d42);
-                kp.B(3,0) = tmp_d31;
-                kp.B(4,1) = tmp_d40;
-                kp.B(5,1) = tmp_d31;
+                ms_lin.B.setZero();
+                ms_lin.B(0,0) = tmp_d18*(-tmp_d24*tmp_d34 - tmp_d35*tmp_d40);
+                ms_lin.B(0,1) = tmp_d18*(-tmp_d17*tmp_d44 + tmp_d30*tmp_d34 + tmp_d42);
+                ms_lin.B(1,0) = tmp_d18*(tmp_d34*tmp_d38*tmp_d7 + tmp_d40*tmp_d42);
+                ms_lin.B(1,1) = tmp_d18*(tmp_d16*tmp_d34 + tmp_d35 + tmp_d38*tmp_d44);
+                ms_lin.B(2,0) = tmp_d18*(dt*tmp_d13 + tmp_d19*tmp_d2 + tmp_d19*tmp_d7);
+                ms_lin.B(2,1) = tmp_d18*(tmp_d34*tmp_d43 + tmp_d37);
+                ms_lin.B(3,0) = tmp_d19;
+                ms_lin.B(4,1) = tmp_d34;
+                ms_lin.B(5,1) = tmp_d19;
                 return;
             }
             case IntegratorType::EULER_IMPLICIT:
             case IntegratorType::GAUSS_LEGENDRE_2:
             case IntegratorType::GAUSS_LEGENDRE_4:
-                detail::reject_invalid_argument("Implicit integrators require minisolver::detail::dispatch_compute_dynamics");
+                detail::reject_invalid_argument("Implicit integrators require minisolver::detail::dispatch_dynamics_linearization");
             case IntegratorType::DISCRETE:
                 detail::reject_invalid_argument("DISCRETE integrator requires Next(state) dynamics");
         }
         detail::reject_invalid_argument("Unsupported integrator type");
     }
 
-    // --- 1.5 Update Soft Constraint Weights ---
-    template<typename T>
-    static void update_soft_constraint_weights(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        (void)kp;
-    }
-
-
-    // --- 2. Compute QP/IPM Constraints (g_val, C, D) ---
-    template<typename T>
-    static void compute_qp_constraints(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        T kappa = kp.x(3);
-        T v = kp.x(4);
-        T a = kp.x(5);
-        T dkappa = kp.u(0);
-        T jerk = kp.u(1);
-
-        // --- Special Constraints Pre-Calculation ---
-
-
-        // Clear generated output packets; nonzero entries are assigned below.
-        kp.C.setZero();
-        kp.D.setZero();
-
-        // g_val
-        kp.g_val(0,0) = v - 15.0;
-        kp.g_val(1,0) = -v;
-        kp.g_val(2,0) = a - 5.0;
-        kp.g_val(3,0) = -a - 5.0;
-        kp.g_val(4,0) = kappa - 0.5;
-        kp.g_val(5,0) = -kappa - 0.5;
-        kp.g_val(6,0) = jerk - 50.0;
-        kp.g_val(7,0) = -jerk - 50.0;
-        kp.g_val(8,0) = dkappa - 2.0;
-        kp.g_val(9,0) = -dkappa - 2.0;
-
-        // C
-        kp.C(0,4) = 1;
-        kp.C(1,4) = -1;
-        kp.C(2,5) = 1;
-        kp.C(3,5) = -1;
-        kp.C(4,3) = 1;
-        kp.C(5,3) = -1;
-
-        // D
-        kp.D(6,1) = 1;
-        kp.D(7,1) = -1;
-        kp.D(8,0) = 1;
-        kp.D(9,0) = -1;
-
-    }
-
-    // Legacy alias for hand-written code that still calls compute_constraints().
-    template<typename T>
-    static void compute_constraints(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        compute_qp_constraints(kp);
-    }
-
-    // --- 2.1 Compute True Constraints (g_true) ---
-    template<typename T>
-    static void compute_true_constraints(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        T kappa = kp.x(3);
-        T v = kp.x(4);
-        T a = kp.x(5);
-        T dkappa = kp.u(0);
-        T jerk = kp.u(1);
-
-
-        // g_true
-        kp.g_true(0,0) = v - 15.0;
-        kp.g_true(1,0) = -v;
-        kp.g_true(2,0) = a - 5.0;
-        kp.g_true(3,0) = -a - 5.0;
-        kp.g_true(4,0) = kappa - 0.5;
-        kp.g_true(5,0) = -kappa - 0.5;
-        kp.g_true(6,0) = jerk - 50.0;
-        kp.g_true(7,0) = -jerk - 50.0;
-        kp.g_true(8,0) = dkappa - 2.0;
-        kp.g_true(9,0) = -dkappa - 2.0;
-
-    }
-
-    // --- 2.5 Terminal Stage: x-only projection of QP/IPM constraints ---
-    template<typename T>
-    static void compute_terminal_qp_constraints(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        T kappa = kp.x(3);
-        T v = kp.x(4);
-        T a = kp.x(5);
-
-        // --- Special Constraints Pre-Calculation ---
-
-
-        // Clear generated output packets; nonzero entries are assigned below.
-        kp.C.setZero();
-        kp.D.setZero();
-
-        // g_val
-        kp.g_val(0,0) = v - 15.0;
-        kp.g_val(1,0) = -v;
-        kp.g_val(2,0) = a - 5.0;
-        kp.g_val(3,0) = -a - 5.0;
-        kp.g_val(4,0) = kappa - 0.5;
-        kp.g_val(5,0) = -kappa - 0.5;
-        kp.g_val(6,0) = -50.0;
-        kp.g_val(7,0) = -50.0;
-        kp.g_val(8,0) = -2.0;
-        kp.g_val(9,0) = -2.0;
-
-        // C
-        kp.C(0,4) = 1;
-        kp.C(1,4) = -1;
-        kp.C(2,5) = 1;
-        kp.C(3,5) = -1;
-        kp.C(4,3) = 1;
-        kp.C(5,3) = -1;
-
-        // D
-
-    }
-
-    // Legacy alias for hand-written code that still calls compute_terminal_constraints().
-    template<typename T>
-    static void compute_terminal_constraints(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        compute_terminal_qp_constraints(kp);
-    }
-
-    // --- 2.5.1 Terminal Stage: true x-only constraint residuals ---
-    template<typename T>
-    static void compute_terminal_true_constraints(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        T kappa = kp.x(3);
-        T v = kp.x(4);
-        T a = kp.x(5);
-
-
-        // g_true
-        kp.g_true(0,0) = v - 15.0;
-        kp.g_true(1,0) = -v;
-        kp.g_true(2,0) = a - 5.0;
-        kp.g_true(3,0) = -a - 5.0;
-        kp.g_true(4,0) = kappa - 0.5;
-        kp.g_true(5,0) = -kappa - 0.5;
-        kp.g_true(6,0) = -50.0;
-        kp.g_true(7,0) = -50.0;
-        kp.g_true(8,0) = -2.0;
-        kp.g_true(9,0) = -2.0;
-
-    }
-
-    // --- 2.6 SOC correction constraints ---
-    template<typename T>
-    static void compute_soc_constraints(
-        const KnotPoint<T,NX,NU,NC,NP>& active_kp,
-        KnotPoint<T,NX,NU,NC,NP>& trial_kp) {
-        compute_qp_constraints(trial_kp);
-        compute_true_constraints(trial_kp);
-        (void)active_kp;
-
-    }
-
-    // --- 3. Compute Cost (Implemented via template for Exact/GN) ---
+    // --- 3. Stage & Terminal Cost + Constraint Linearization (q, r, Q, R, H, C, D) ---
     template<typename T, int Mode>
-    static void compute_cost_impl(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        T x = kp.x(0);
-        T y = kp.x(1);
-        T theta = kp.x(2);
-        T kappa = kp.x(3);
-        T v = kp.x(4);
-        T a = kp.x(5);
-        T dkappa = kp.u(0);
-        T jerk = kp.u(1);
-        T v_ref = kp.p(0);
-        T x_ref = kp.p(1);
-        T y_ref = kp.p(2);
-        T w_pos = kp.p(8);
-        T w_vel = kp.p(9);
-        T w_theta = kp.p(10);
-        T w_kappa = kp.p(11);
-        T w_a = kp.p(12);
-        T w_dkappa = kp.p(13);
-        T w_jerk = kp.p(14);
+    static void eval_stage_linearization(
+        const StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob,
+        StageLinearization<T, NX, NU, NC>& ms_lin)
+    {
+        (void)ms_iter;
+        (void)ms_prob;
+        T x = ms_iter.x(0);
+        T y = ms_iter.x(1);
+        T theta = ms_iter.x(2);
+        T kappa = ms_iter.x(3);
+        T v = ms_iter.x(4);
+        T a = ms_iter.x(5);
+        T dkappa = ms_iter.u(0);
+        T jerk = ms_iter.u(1);
+        T v_ref = ms_prob.p(0);
+        T x_ref = ms_prob.p(1);
+        T y_ref = ms_prob.p(2);
+        T w_pos = ms_prob.p(8);
+        T w_vel = ms_prob.p(9);
+        T w_theta = ms_prob.p(10);
+        T w_kappa = ms_prob.p(11);
+        T w_a = ms_prob.p(12);
+        T w_dkappa = ms_prob.p(13);
+        T w_jerk = ms_prob.p(14);
 
-        T tmp_j0 = 2*w_theta;
-        T tmp_j1 = 2*w_kappa;
-        T tmp_j2 = 2*w_a;
-        T tmp_j3 = 2*w_dkappa;
-        T tmp_j4 = 2*w_jerk;
-        T tmp_j5 = 2*w_pos;
+        T tmp_l0 = 2*w_theta;
+        T tmp_l1 = 2*w_kappa;
+        T tmp_l2 = 2*w_a;
+        T tmp_l3 = 2*w_dkappa;
+        T tmp_l4 = 2*w_jerk;
+        T tmp_l5 = 2*w_pos;
+
+        // Clear generated output packets; nonzero entries are assigned below.
+        ms_lin.C.setZero();
+        ms_lin.D.setZero();
 
         // q
-        kp.q(0,0) = w_pos*(2*x - 2*x_ref);
-        kp.q(1,0) = w_pos*(2*y - 2*y_ref);
-        kp.q(2,0) = theta*tmp_j0;
-        kp.q(3,0) = kappa*tmp_j1;
-        kp.q(4,0) = w_vel*(2*v - 2*v_ref);
-        kp.q(5,0) = a*tmp_j2;
+        ms_lin.q(0,0) = w_pos*(2*x - 2*x_ref);
+        ms_lin.q(1,0) = w_pos*(2*y - 2*y_ref);
+        ms_lin.q(2,0) = theta*tmp_l0;
+        ms_lin.q(3,0) = kappa*tmp_l1;
+        ms_lin.q(4,0) = w_vel*(2*v - 2*v_ref);
+        ms_lin.q(5,0) = a*tmp_l2;
 
         // r
-        kp.r(0,0) = dkappa*tmp_j3;
-        kp.r(1,0) = jerk*tmp_j4;
+        ms_lin.r(0,0) = dkappa*tmp_l3;
+        ms_lin.r(1,0) = jerk*tmp_l4;
+
+        // C
+        ms_lin.C(0,4) = 1;
+        ms_lin.C(1,4) = -1;
+        ms_lin.C(2,5) = 1;
+        ms_lin.C(3,5) = -1;
+        ms_lin.C(4,3) = 1;
+        ms_lin.C(5,3) = -1;
+
+        // D
+        ms_lin.D(6,1) = 1;
+        ms_lin.D(7,1) = -1;
+        ms_lin.D(8,0) = 1;
+        ms_lin.D(9,0) = -1;
 
         // Clear Hessian packets; nonzero entries are assigned below.
-        kp.Q.setZero();
-        kp.R.setZero();
-        kp.H.setZero();
+        ms_lin.Q.setZero();
+        ms_lin.R.setZero();
+        ms_lin.H.setZero();
 
-        // Q (Mode 0=GN, 1=Exact)
-        kp.Q(0,0) = tmp_j5;
-        kp.Q(1,1) = tmp_j5;
-        kp.Q(2,2) = tmp_j0;
-        kp.Q(3,3) = tmp_j1;
-        kp.Q(4,4) = 2*w_vel;
-        kp.Q(5,5) = tmp_j2;
+        // Q (Mode 0=GN)
+        ms_lin.Q(0,0) = tmp_l5;
+        ms_lin.Q(1,1) = tmp_l5;
+        ms_lin.Q(2,2) = tmp_l0;
+        ms_lin.Q(3,3) = tmp_l1;
+        ms_lin.Q(4,4) = 2*w_vel;
+        ms_lin.Q(5,5) = tmp_l2;
 
-        // R (Mode 0=GN, 1=Exact)
-        kp.R(0,0) = tmp_j3;
-        kp.R(1,1) = tmp_j4;
+        // R (Mode 0=GN)
+        ms_lin.R(0,0) = tmp_l3;
+        ms_lin.R(1,1) = tmp_l4;
 
-        // H (Mode 0=GN, 1=Exact)
-
-        kp.cost = pow(a, 2)*w_a + pow(dkappa, 2)*w_dkappa + pow(jerk, 2)*w_jerk + pow(kappa, 2)*w_kappa + pow(theta, 2)*w_theta + w_pos*(pow(x - x_ref, 2) + pow(y - y_ref, 2)) + w_vel*pow(v - v_ref, 2);
+        // H (Mode 0=GN)
     }
 
-template<typename T>
-    static void compute_cost_gn(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        compute_cost_impl<T, 0>(kp);
-    }
-
-    template<typename T>
-    static void compute_cost_exact(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        compute_cost_impl<T, 1>(kp);
-    }
-
-    template<typename T>
-    static void compute_cost(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        compute_cost_impl<T, 1>(kp);
-    }
-
-
-    // --- 3.5 Terminal Cost (u projected to zero) ---
     template<typename T, int Mode>
-    static void compute_terminal_cost_impl(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        T x = kp.x(0);
-        T y = kp.x(1);
-        T theta = kp.x(2);
-        T kappa = kp.x(3);
-        T v = kp.x(4);
-        T a = kp.x(5);
-        T v_ref = kp.p(0);
-        T x_ref = kp.p(1);
-        T y_ref = kp.p(2);
-        T w_pos = kp.p(8);
-        T w_vel = kp.p(9);
-        T w_theta = kp.p(10);
-        T w_kappa = kp.p(11);
-        T w_a = kp.p(12);
+    static void eval_terminal_linearization(
+        const StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob,
+        StageLinearization<T, NX, NU, NC>& ms_lin)
+    {
+        (void)ms_iter;
+        (void)ms_prob;
+        T x = ms_iter.x(0);
+        T y = ms_iter.x(1);
+        T theta = ms_iter.x(2);
+        T kappa = ms_iter.x(3);
+        T v = ms_iter.x(4);
+        T a = ms_iter.x(5);
+        T v_ref = ms_prob.p(0);
+        T x_ref = ms_prob.p(1);
+        T y_ref = ms_prob.p(2);
+        T w_pos = ms_prob.p(8);
+        T w_vel = ms_prob.p(9);
+        T w_theta = ms_prob.p(10);
+        T w_kappa = ms_prob.p(11);
+        T w_a = ms_prob.p(12);
 
+        T tmp_l0 = 2*w_theta;
+        T tmp_l1 = 2*w_kappa;
+        T tmp_l2 = 2*w_a;
+        T tmp_l3 = 2*w_pos;
+
+        // Terminal stage has no outgoing dynamics transition.
+        ms_lin.A.setZero();
+        ms_lin.B.setZero();
 
         // Clear generated output packets; nonzero entries are assigned below.
-        kp.r.setZero();
+        ms_lin.r.setZero();
+        ms_lin.C.setZero();
+        ms_lin.D.setZero();
 
         // q
-        kp.q(0,0) = w_pos*(2*x - 2*x_ref);
-        kp.q(1,0) = w_pos*(2*y - 2*y_ref);
-        kp.q(2,0) = 2*theta*w_theta;
-        kp.q(3,0) = 2*kappa*w_kappa;
-        kp.q(4,0) = w_vel*(2*v - 2*v_ref);
-        kp.q(5,0) = 2*a*w_a;
+        ms_lin.q(0,0) = w_pos*(2*x - 2*x_ref);
+        ms_lin.q(1,0) = w_pos*(2*y - 2*y_ref);
+        ms_lin.q(2,0) = theta*tmp_l0;
+        ms_lin.q(3,0) = kappa*tmp_l1;
+        ms_lin.q(4,0) = w_vel*(2*v - 2*v_ref);
+        ms_lin.q(5,0) = a*tmp_l2;
 
         // r
 
+        // C
+        ms_lin.C(0,4) = 1;
+        ms_lin.C(1,4) = -1;
+        ms_lin.C(2,5) = 1;
+        ms_lin.C(3,5) = -1;
+        ms_lin.C(4,3) = 1;
+        ms_lin.C(5,3) = -1;
+
+        // D
+
         // Clear Hessian packets; nonzero entries are assigned below.
-        kp.Q.setZero();
-        kp.R.setZero();
-        kp.H.setZero();
+        ms_lin.Q.setZero();
+        ms_lin.R.setZero();
+        ms_lin.H.setZero();
 
-        // terminal Q (Mode 0=GN, 1=Exact)
-        kp.Q(0,0) = 2*w_pos;
-        kp.Q(1,1) = 2*w_pos;
-        kp.Q(2,2) = 2*w_theta;
-        kp.Q(3,3) = 2*w_kappa;
-        kp.Q(4,4) = 2*w_vel;
-        kp.Q(5,5) = 2*w_a;
+        // terminal Q (Mode 0=GN)
+        ms_lin.Q(0,0) = tmp_l3;
+        ms_lin.Q(1,1) = tmp_l3;
+        ms_lin.Q(2,2) = tmp_l0;
+        ms_lin.Q(3,3) = tmp_l1;
+        ms_lin.Q(4,4) = 2*w_vel;
+        ms_lin.Q(5,5) = tmp_l2;
 
-        // terminal R (Mode 0=GN, 1=Exact)
+        // terminal R (Mode 0=GN)
 
-        // terminal H (Mode 0=GN, 1=Exact)
-
-        kp.cost = pow(a, 2)*w_a + pow(kappa, 2)*w_kappa + pow(theta, 2)*w_theta + w_pos*(pow(x - x_ref, 2) + pow(y - y_ref, 2)) + w_vel*pow(v - v_ref, 2);
+        // terminal H (Mode 0=GN)
     }
 
-    template<typename T>
-    static void compute_terminal_cost_gn(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        compute_terminal_cost_impl<T, 0>(kp);
-    }
+    // --- 4. Sparse Kernels (Generated) ---
 
-    template<typename T>
-    static void compute_terminal_cost_exact(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        compute_terminal_cost_impl<T, 1>(kp);
-    }
-
-
-    // --- 4. Compute All (Convenience) ---
-    template<typename T>
-    static void compute(KnotPoint<T,NX,NU,NC,NP>& kp, IntegratorType type, double dt) {
-        update_soft_constraint_weights(kp);
-        compute_dynamics(kp, type, dt);
-        compute_qp_constraints(kp);
-        compute_true_constraints(kp);
-        compute_cost(kp); // Default exact Hessian for backward compatibility.
-    }
-
-    template<typename T>
-    static void compute_exact(KnotPoint<T,NX,NU,NC,NP>& kp, IntegratorType type, double dt) {
-        update_soft_constraint_weights(kp);
-        compute_dynamics(kp, type, dt);
-        compute_qp_constraints(kp);
-        compute_true_constraints(kp);
-        compute_cost_exact(kp); // Exact Hessian
-    }
-
-    // --- 5. Sparse Kernels (Generated) ---
-
-    // --- 6. Fused Riccati Kernel (Generated) ---
-    // Updates kp.Q_bar, R_bar, H_bar, q_bar, r_bar in one go.
-    // Uses Vxx, Vx from next step.
+    // --- 5. Fused Riccati Kernel (Generated) ---
+    // Accumulates A^T*Vxx*A, B^T*Vxx*B, B^T*Vxx*A, A^T*Vx, B^T*Vx into ms_ric.
     template<typename T>
     static void compute_fused_riccati_step(
         const MSMat<T, NX, NX>& Vxx,
         const MSVec<T, NX>& Vx,
-        KnotPoint<T,NX,NU,NC,NP>& kp)
+        const StageLinearization<T, NX, NU, NC>& ms_lin,
+        StageRiccatiWorkspace<T, NX, NU, NC>& ms_ric)
     {
+        (void)Vxx;
+        (void)Vx;
+        (void)ms_lin;
+        (void)ms_ric;
         T P_0_0 = Vxx(0,0);
         T P_0_1 = Vxx(0,1);
         T P_0_2 = Vxx(0,2);
@@ -729,33 +659,33 @@ template<typename T>
         T p_3 = Vx(3);
         T p_4 = Vx(4);
         T p_5 = Vx(5);
-        T A_0_0 = kp.A(0,0);
-        T A_0_2 = kp.A(0,2);
-        T A_0_3 = kp.A(0,3);
-        T A_0_4 = kp.A(0,4);
-        T A_0_5 = kp.A(0,5);
-        T A_1_1 = kp.A(1,1);
-        T A_1_2 = kp.A(1,2);
-        T A_1_3 = kp.A(1,3);
-        T A_1_4 = kp.A(1,4);
-        T A_1_5 = kp.A(1,5);
-        T A_2_2 = kp.A(2,2);
-        T A_2_3 = kp.A(2,3);
-        T A_2_4 = kp.A(2,4);
-        T A_2_5 = kp.A(2,5);
-        T A_3_3 = kp.A(3,3);
-        T A_4_4 = kp.A(4,4);
-        T A_4_5 = kp.A(4,5);
-        T A_5_5 = kp.A(5,5);
-        T B_0_0 = kp.B(0,0);
-        T B_0_1 = kp.B(0,1);
-        T B_1_0 = kp.B(1,0);
-        T B_1_1 = kp.B(1,1);
-        T B_2_0 = kp.B(2,0);
-        T B_2_1 = kp.B(2,1);
-        T B_3_0 = kp.B(3,0);
-        T B_4_1 = kp.B(4,1);
-        T B_5_1 = kp.B(5,1);
+        T A_0_0 = ms_lin.A(0,0);
+        T A_0_2 = ms_lin.A(0,2);
+        T A_0_3 = ms_lin.A(0,3);
+        T A_0_4 = ms_lin.A(0,4);
+        T A_0_5 = ms_lin.A(0,5);
+        T A_1_1 = ms_lin.A(1,1);
+        T A_1_2 = ms_lin.A(1,2);
+        T A_1_3 = ms_lin.A(1,3);
+        T A_1_4 = ms_lin.A(1,4);
+        T A_1_5 = ms_lin.A(1,5);
+        T A_2_2 = ms_lin.A(2,2);
+        T A_2_3 = ms_lin.A(2,3);
+        T A_2_4 = ms_lin.A(2,4);
+        T A_2_5 = ms_lin.A(2,5);
+        T A_3_3 = ms_lin.A(3,3);
+        T A_4_4 = ms_lin.A(4,4);
+        T A_4_5 = ms_lin.A(4,5);
+        T A_5_5 = ms_lin.A(5,5);
+        T B_0_0 = ms_lin.B(0,0);
+        T B_0_1 = ms_lin.B(0,1);
+        T B_1_0 = ms_lin.B(1,0);
+        T B_1_1 = ms_lin.B(1,1);
+        T B_2_0 = ms_lin.B(2,0);
+        T B_2_1 = ms_lin.B(2,1);
+        T B_3_0 = ms_lin.B(3,0);
+        T B_4_1 = ms_lin.B(4,1);
+        T B_5_1 = ms_lin.B(5,1);
 
         // CSE Intermediate Variables
         T tmp_ric0 = A_0_2*P_0_0;
@@ -815,70 +745,71 @@ template<typename T>
         T tmp_ric54 = B_0_1*P_0_5 + B_1_1*P_1_5 + B_2_1*P_2_5 + B_4_1*P_4_5 + B_5_1*P_5_5;
 
         // Accumulate Results
-        kp.Q_bar(0,0) += pow(A_0_0, 2)*P_0_0;
-        kp.Q_bar(0,1) += A_0_0*A_1_1*P_0_1;
-        kp.Q_bar(0,2) += A_0_0*tmp_ric0 + A_0_0*tmp_ric1 + A_0_0*tmp_ric2;
-        kp.Q_bar(0,3) += A_0_0*tmp_ric3 + A_0_0*tmp_ric4 + A_0_0*tmp_ric5 + A_0_0*tmp_ric6;
-        kp.Q_bar(0,4) += A_0_0*tmp_ric10 + A_0_0*tmp_ric7 + A_0_0*tmp_ric8 + A_0_0*tmp_ric9;
-        kp.Q_bar(0,5) += A_0_0*tmp_ric11 + A_0_0*tmp_ric12 + A_0_0*tmp_ric13 + A_0_0*tmp_ric14 + A_0_0*tmp_ric15;
-        kp.Q_bar(1,1) += pow(A_1_1, 2)*P_1_1;
-        kp.Q_bar(1,2) += A_1_1*tmp_ric16 + A_1_1*tmp_ric17 + A_1_1*tmp_ric18;
-        kp.Q_bar(1,3) += A_1_1*tmp_ric19 + A_1_1*tmp_ric20 + A_1_1*tmp_ric21 + A_1_1*tmp_ric22;
-        kp.Q_bar(1,4) += A_1_1*tmp_ric23 + A_1_1*tmp_ric24 + A_1_1*tmp_ric25 + A_1_1*tmp_ric26;
-        kp.Q_bar(1,5) += A_1_1*tmp_ric27 + A_1_1*tmp_ric28 + A_1_1*tmp_ric29 + A_1_1*tmp_ric30 + A_1_1*tmp_ric31;
-        kp.Q_bar(2,2) += A_0_2*tmp_ric32 + A_1_2*tmp_ric33 + A_2_2*tmp_ric34;
-        kp.Q_bar(2,3) += A_0_3*tmp_ric32 + A_1_3*tmp_ric33 + A_2_3*tmp_ric34 + A_3_3*(A_0_2*P_0_3 + A_1_2*P_1_3 + A_2_2*P_2_3);
-        kp.Q_bar(2,4) += A_0_4*tmp_ric32 + A_1_4*tmp_ric33 + A_2_4*tmp_ric34 + A_4_4*tmp_ric35;
-        kp.Q_bar(2,5) += A_0_5*tmp_ric32 + A_1_5*tmp_ric33 + A_2_5*tmp_ric34 + A_4_5*tmp_ric35 + A_5_5*(A_0_2*P_0_5 + A_1_2*P_1_5 + A_2_2*P_2_5);
-        kp.Q_bar(3,3) += A_0_3*tmp_ric36 + A_1_3*tmp_ric37 + A_2_3*tmp_ric38 + A_3_3*(A_0_3*P_0_3 + A_1_3*P_1_3 + A_2_3*P_2_3 + A_3_3*P_3_3);
-        kp.Q_bar(3,4) += A_0_4*tmp_ric36 + A_1_4*tmp_ric37 + A_2_4*tmp_ric38 + A_4_4*tmp_ric39;
-        kp.Q_bar(3,5) += A_0_5*tmp_ric36 + A_1_5*tmp_ric37 + A_2_5*tmp_ric38 + A_4_5*tmp_ric39 + A_5_5*(A_0_3*P_0_5 + A_1_3*P_1_5 + A_2_3*P_2_5 + A_3_3*P_3_5);
-        kp.Q_bar(4,4) += A_0_4*tmp_ric40 + A_1_4*tmp_ric41 + A_2_4*tmp_ric42 + A_4_4*tmp_ric43;
-        kp.Q_bar(4,5) += A_0_5*tmp_ric40 + A_1_5*tmp_ric41 + A_2_5*tmp_ric42 + A_4_5*tmp_ric43 + A_5_5*(A_0_4*P_0_5 + A_1_4*P_1_5 + A_2_4*P_2_5 + A_4_4*P_4_5);
-        kp.Q_bar(5,5) += A_0_5*(tmp_ric11 + tmp_ric12 + tmp_ric13 + tmp_ric14 + tmp_ric15) + A_1_5*(tmp_ric27 + tmp_ric28 + tmp_ric29 + tmp_ric30 + tmp_ric31) + A_2_5*(A_0_5*P_0_2 + A_1_5*P_1_2 + A_2_5*P_2_2 + A_4_5*P_2_4 + A_5_5*P_2_5) + A_4_5*(A_0_5*P_0_4 + A_1_5*P_1_4 + A_2_5*P_2_4 + A_4_5*P_4_4 + A_5_5*P_4_5) + A_5_5*(A_0_5*P_0_5 + A_1_5*P_1_5 + A_2_5*P_2_5 + A_4_5*P_4_5 + A_5_5*P_5_5);
-        kp.R_bar(0,0) += B_0_0*tmp_ric44 + B_1_0*tmp_ric45 + B_2_0*tmp_ric46 + B_3_0*tmp_ric47;
-        kp.R_bar(0,1) += B_0_1*tmp_ric44 + B_1_1*tmp_ric45 + B_2_1*tmp_ric46 + B_4_1*tmp_ric48 + B_5_1*tmp_ric49;
-        kp.R_bar(1,1) += B_0_1*tmp_ric50 + B_1_1*tmp_ric51 + B_2_1*tmp_ric52 + B_4_1*tmp_ric53 + B_5_1*tmp_ric54;
-        kp.H_bar(0,0) += A_0_0*tmp_ric44;
-        kp.H_bar(0,1) += A_1_1*tmp_ric45;
-        kp.H_bar(0,2) += A_0_2*tmp_ric44 + A_1_2*tmp_ric45 + A_2_2*tmp_ric46;
-        kp.H_bar(0,3) += A_0_3*tmp_ric44 + A_1_3*tmp_ric45 + A_2_3*tmp_ric46 + A_3_3*tmp_ric47;
-        kp.H_bar(0,4) += A_0_4*tmp_ric44 + A_1_4*tmp_ric45 + A_2_4*tmp_ric46 + A_4_4*tmp_ric48;
-        kp.H_bar(0,5) += A_0_5*tmp_ric44 + A_1_5*tmp_ric45 + A_2_5*tmp_ric46 + A_4_5*tmp_ric48 + A_5_5*tmp_ric49;
-        kp.H_bar(1,0) += A_0_0*tmp_ric50;
-        kp.H_bar(1,1) += A_1_1*tmp_ric51;
-        kp.H_bar(1,2) += A_0_2*tmp_ric50 + A_1_2*tmp_ric51 + A_2_2*tmp_ric52;
-        kp.H_bar(1,3) += A_0_3*tmp_ric50 + A_1_3*tmp_ric51 + A_2_3*tmp_ric52 + A_3_3*(B_0_1*P_0_3 + B_1_1*P_1_3 + B_2_1*P_2_3 + B_4_1*P_3_4 + B_5_1*P_3_5);
-        kp.H_bar(1,4) += A_0_4*tmp_ric50 + A_1_4*tmp_ric51 + A_2_4*tmp_ric52 + A_4_4*tmp_ric53;
-        kp.H_bar(1,5) += A_0_5*tmp_ric50 + A_1_5*tmp_ric51 + A_2_5*tmp_ric52 + A_4_5*tmp_ric53 + A_5_5*tmp_ric54;
-        kp.q_bar(0,0) += A_0_0*p_0;
-        kp.q_bar(1,0) += A_1_1*p_1;
-        kp.q_bar(2,0) += A_0_2*p_0 + A_1_2*p_1 + A_2_2*p_2;
-        kp.q_bar(3,0) += A_0_3*p_0 + A_1_3*p_1 + A_2_3*p_2 + A_3_3*p_3;
-        kp.q_bar(4,0) += A_0_4*p_0 + A_1_4*p_1 + A_2_4*p_2 + A_4_4*p_4;
-        kp.q_bar(5,0) += A_0_5*p_0 + A_1_5*p_1 + A_2_5*p_2 + A_4_5*p_4 + A_5_5*p_5;
-        kp.r_bar(0,0) += B_0_0*p_0 + B_1_0*p_1 + B_2_0*p_2 + B_3_0*p_3;
-        kp.r_bar(1,0) += B_0_1*p_0 + B_1_1*p_1 + B_2_1*p_2 + B_4_1*p_4 + B_5_1*p_5;
+        ms_ric.Q_bar(0,0) += pow(A_0_0, 2)*P_0_0;
+        ms_ric.Q_bar(0,1) += A_0_0*A_1_1*P_0_1;
+        ms_ric.Q_bar(0,2) += A_0_0*tmp_ric0 + A_0_0*tmp_ric1 + A_0_0*tmp_ric2;
+        ms_ric.Q_bar(0,3) += A_0_0*tmp_ric3 + A_0_0*tmp_ric4 + A_0_0*tmp_ric5 + A_0_0*tmp_ric6;
+        ms_ric.Q_bar(0,4) += A_0_0*tmp_ric10 + A_0_0*tmp_ric7 + A_0_0*tmp_ric8 + A_0_0*tmp_ric9;
+        ms_ric.Q_bar(0,5) += A_0_0*tmp_ric11 + A_0_0*tmp_ric12 + A_0_0*tmp_ric13 + A_0_0*tmp_ric14 + A_0_0*tmp_ric15;
+        ms_ric.Q_bar(1,1) += pow(A_1_1, 2)*P_1_1;
+        ms_ric.Q_bar(1,2) += A_1_1*tmp_ric16 + A_1_1*tmp_ric17 + A_1_1*tmp_ric18;
+        ms_ric.Q_bar(1,3) += A_1_1*tmp_ric19 + A_1_1*tmp_ric20 + A_1_1*tmp_ric21 + A_1_1*tmp_ric22;
+        ms_ric.Q_bar(1,4) += A_1_1*tmp_ric23 + A_1_1*tmp_ric24 + A_1_1*tmp_ric25 + A_1_1*tmp_ric26;
+        ms_ric.Q_bar(1,5) += A_1_1*tmp_ric27 + A_1_1*tmp_ric28 + A_1_1*tmp_ric29 + A_1_1*tmp_ric30 + A_1_1*tmp_ric31;
+        ms_ric.Q_bar(2,2) += A_0_2*tmp_ric32 + A_1_2*tmp_ric33 + A_2_2*tmp_ric34;
+        ms_ric.Q_bar(2,3) += A_0_3*tmp_ric32 + A_1_3*tmp_ric33 + A_2_3*tmp_ric34 + A_3_3*(A_0_2*P_0_3 + A_1_2*P_1_3 + A_2_2*P_2_3);
+        ms_ric.Q_bar(2,4) += A_0_4*tmp_ric32 + A_1_4*tmp_ric33 + A_2_4*tmp_ric34 + A_4_4*tmp_ric35;
+        ms_ric.Q_bar(2,5) += A_0_5*tmp_ric32 + A_1_5*tmp_ric33 + A_2_5*tmp_ric34 + A_4_5*tmp_ric35 + A_5_5*(A_0_2*P_0_5 + A_1_2*P_1_5 + A_2_2*P_2_5);
+        ms_ric.Q_bar(3,3) += A_0_3*tmp_ric36 + A_1_3*tmp_ric37 + A_2_3*tmp_ric38 + A_3_3*(A_0_3*P_0_3 + A_1_3*P_1_3 + A_2_3*P_2_3 + A_3_3*P_3_3);
+        ms_ric.Q_bar(3,4) += A_0_4*tmp_ric36 + A_1_4*tmp_ric37 + A_2_4*tmp_ric38 + A_4_4*tmp_ric39;
+        ms_ric.Q_bar(3,5) += A_0_5*tmp_ric36 + A_1_5*tmp_ric37 + A_2_5*tmp_ric38 + A_4_5*tmp_ric39 + A_5_5*(A_0_3*P_0_5 + A_1_3*P_1_5 + A_2_3*P_2_5 + A_3_3*P_3_5);
+        ms_ric.Q_bar(4,4) += A_0_4*tmp_ric40 + A_1_4*tmp_ric41 + A_2_4*tmp_ric42 + A_4_4*tmp_ric43;
+        ms_ric.Q_bar(4,5) += A_0_5*tmp_ric40 + A_1_5*tmp_ric41 + A_2_5*tmp_ric42 + A_4_5*tmp_ric43 + A_5_5*(A_0_4*P_0_5 + A_1_4*P_1_5 + A_2_4*P_2_5 + A_4_4*P_4_5);
+        ms_ric.Q_bar(5,5) += A_0_5*(tmp_ric11 + tmp_ric12 + tmp_ric13 + tmp_ric14 + tmp_ric15) + A_1_5*(tmp_ric27 + tmp_ric28 + tmp_ric29 + tmp_ric30 + tmp_ric31) + A_2_5*(A_0_5*P_0_2 + A_1_5*P_1_2 + A_2_5*P_2_2 + A_4_5*P_2_4 + A_5_5*P_2_5) + A_4_5*(A_0_5*P_0_4 + A_1_5*P_1_4 + A_2_5*P_2_4 + A_4_5*P_4_4 + A_5_5*P_4_5) + A_5_5*(A_0_5*P_0_5 + A_1_5*P_1_5 + A_2_5*P_2_5 + A_4_5*P_4_5 + A_5_5*P_5_5);
+        ms_ric.R_bar(0,0) += B_0_0*tmp_ric44 + B_1_0*tmp_ric45 + B_2_0*tmp_ric46 + B_3_0*tmp_ric47;
+        ms_ric.R_bar(0,1) += B_0_1*tmp_ric44 + B_1_1*tmp_ric45 + B_2_1*tmp_ric46 + B_4_1*tmp_ric48 + B_5_1*tmp_ric49;
+        ms_ric.R_bar(1,1) += B_0_1*tmp_ric50 + B_1_1*tmp_ric51 + B_2_1*tmp_ric52 + B_4_1*tmp_ric53 + B_5_1*tmp_ric54;
+        ms_ric.H_bar(0,0) += A_0_0*tmp_ric44;
+        ms_ric.H_bar(0,1) += A_1_1*tmp_ric45;
+        ms_ric.H_bar(0,2) += A_0_2*tmp_ric44 + A_1_2*tmp_ric45 + A_2_2*tmp_ric46;
+        ms_ric.H_bar(0,3) += A_0_3*tmp_ric44 + A_1_3*tmp_ric45 + A_2_3*tmp_ric46 + A_3_3*tmp_ric47;
+        ms_ric.H_bar(0,4) += A_0_4*tmp_ric44 + A_1_4*tmp_ric45 + A_2_4*tmp_ric46 + A_4_4*tmp_ric48;
+        ms_ric.H_bar(0,5) += A_0_5*tmp_ric44 + A_1_5*tmp_ric45 + A_2_5*tmp_ric46 + A_4_5*tmp_ric48 + A_5_5*tmp_ric49;
+        ms_ric.H_bar(1,0) += A_0_0*tmp_ric50;
+        ms_ric.H_bar(1,1) += A_1_1*tmp_ric51;
+        ms_ric.H_bar(1,2) += A_0_2*tmp_ric50 + A_1_2*tmp_ric51 + A_2_2*tmp_ric52;
+        ms_ric.H_bar(1,3) += A_0_3*tmp_ric50 + A_1_3*tmp_ric51 + A_2_3*tmp_ric52 + A_3_3*(B_0_1*P_0_3 + B_1_1*P_1_3 + B_2_1*P_2_3 + B_4_1*P_3_4 + B_5_1*P_3_5);
+        ms_ric.H_bar(1,4) += A_0_4*tmp_ric50 + A_1_4*tmp_ric51 + A_2_4*tmp_ric52 + A_4_4*tmp_ric53;
+        ms_ric.H_bar(1,5) += A_0_5*tmp_ric50 + A_1_5*tmp_ric51 + A_2_5*tmp_ric52 + A_4_5*tmp_ric53 + A_5_5*tmp_ric54;
+        ms_ric.q_bar(0,0) += A_0_0*p_0;
+        ms_ric.q_bar(1,0) += A_1_1*p_1;
+        ms_ric.q_bar(2,0) += A_0_2*p_0 + A_1_2*p_1 + A_2_2*p_2;
+        ms_ric.q_bar(3,0) += A_0_3*p_0 + A_1_3*p_1 + A_2_3*p_2 + A_3_3*p_3;
+        ms_ric.q_bar(4,0) += A_0_4*p_0 + A_1_4*p_1 + A_2_4*p_2 + A_4_4*p_4;
+        ms_ric.q_bar(5,0) += A_0_5*p_0 + A_1_5*p_1 + A_2_5*p_2 + A_4_5*p_4 + A_5_5*p_5;
+        ms_ric.r_bar(0,0) += B_0_0*p_0 + B_1_0*p_1 + B_2_0*p_2 + B_3_0*p_3;
+        ms_ric.r_bar(1,0) += B_0_1*p_0 + B_1_1*p_1 + B_2_1*p_2 + B_4_1*p_4 + B_5_1*p_5;
 
         // Fill Lower Triangles (Symmetry)
-        kp.Q_bar(1,0) = kp.Q_bar(0,1);
-        kp.Q_bar(2,0) = kp.Q_bar(0,2);
-        kp.Q_bar(3,0) = kp.Q_bar(0,3);
-        kp.Q_bar(4,0) = kp.Q_bar(0,4);
-        kp.Q_bar(5,0) = kp.Q_bar(0,5);
-        kp.Q_bar(2,1) = kp.Q_bar(1,2);
-        kp.Q_bar(3,1) = kp.Q_bar(1,3);
-        kp.Q_bar(4,1) = kp.Q_bar(1,4);
-        kp.Q_bar(5,1) = kp.Q_bar(1,5);
-        kp.Q_bar(3,2) = kp.Q_bar(2,3);
-        kp.Q_bar(4,2) = kp.Q_bar(2,4);
-        kp.Q_bar(5,2) = kp.Q_bar(2,5);
-        kp.Q_bar(4,3) = kp.Q_bar(3,4);
-        kp.Q_bar(5,3) = kp.Q_bar(3,5);
-        kp.Q_bar(5,4) = kp.Q_bar(4,5);
-        kp.R_bar(1,0) = kp.R_bar(0,1);
+        ms_ric.Q_bar(1,0) = ms_ric.Q_bar(0,1);
+        ms_ric.Q_bar(2,0) = ms_ric.Q_bar(0,2);
+        ms_ric.Q_bar(3,0) = ms_ric.Q_bar(0,3);
+        ms_ric.Q_bar(4,0) = ms_ric.Q_bar(0,4);
+        ms_ric.Q_bar(5,0) = ms_ric.Q_bar(0,5);
+        ms_ric.Q_bar(2,1) = ms_ric.Q_bar(1,2);
+        ms_ric.Q_bar(3,1) = ms_ric.Q_bar(1,3);
+        ms_ric.Q_bar(4,1) = ms_ric.Q_bar(1,4);
+        ms_ric.Q_bar(5,1) = ms_ric.Q_bar(1,5);
+        ms_ric.Q_bar(3,2) = ms_ric.Q_bar(2,3);
+        ms_ric.Q_bar(4,2) = ms_ric.Q_bar(2,4);
+        ms_ric.Q_bar(5,2) = ms_ric.Q_bar(2,5);
+        ms_ric.Q_bar(4,3) = ms_ric.Q_bar(3,4);
+        ms_ric.Q_bar(5,3) = ms_ric.Q_bar(3,5);
+        ms_ric.Q_bar(5,4) = ms_ric.Q_bar(4,5);
+        ms_ric.R_bar(1,0) = ms_ric.R_bar(0,1);
 
     }
 
 };
-}
+
+} // namespace minisolver

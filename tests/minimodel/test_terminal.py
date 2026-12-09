@@ -25,18 +25,22 @@ def test_generated_terminal_stage_uses_x_only_projection():
 
             int main() {
                 using Model = minisolver::TerminalProjectionModel;
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
-                kp.x(0) = 3.0;
-                kp.u(0) = 10.0;
-                Model::compute_terminal_cost_exact(kp);
-                Model::compute_terminal_qp_constraints(kp);
-                if (std::abs(kp.cost - 9.0) > 1e-12) return 1;
-                if (std::abs(kp.q(0) - 6.0) > 1e-12) return 2;
-                if (std::abs(kp.r(0)) > 1e-12) return 3;
-                if (std::abs(kp.g_val(0) - (-1.0)) > 1e-12) return 4;
-                if (std::abs(kp.D(0,0)) > 1e-12) return 5;
-                if (std::abs(kp.g_val(1) - (-1.0)) > 1e-12) return 6;
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
+                iter.x(0) = 3.0;
+                iter.u(0) = 10.0;
+                Model::eval_terminal_values(iter, prob);
+                Model::eval_terminal_linearization<double, 1>(iter, prob, lin);
+                if (std::abs(iter.cost - 9.0) > 1e-12) return 1;
+                if (std::abs(lin.q(0) - 6.0) > 1e-12) return 2;
+                if (std::abs(lin.r(0)) > 1e-12) return 3;
+                if (std::abs(iter.g_val(0) - (-1.0)) > 1e-12) return 4;
+                if (std::abs(lin.D(0,0)) > 1e-12) return 5;
+                if (std::abs(iter.g_val(1) - (-1.0)) > 1e-12) return 6;
                 return 0;
             }
             """,

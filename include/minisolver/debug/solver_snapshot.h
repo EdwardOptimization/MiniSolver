@@ -499,7 +499,8 @@ public:
 
         snapshot.dt_traj.resize(static_cast<std::size_t>(solver.N));
         for (int k = 0; k < solver.N; ++k) {
-            snapshot.dt_traj[static_cast<std::size_t>(k)] = solver.dt_traj[k];
+            snapshot.dt_traj[static_cast<std::size_t>(k)]
+                = solver.problem_.dt[static_cast<std::size_t>(k)];
         }
 
         snapshot.trajectory.resize(static_cast<std::size_t>(solver.N + 1));
@@ -507,26 +508,27 @@ public:
 
         snapshot.total_cost = 0.0;
         for (int k = 0; k <= solver.N; ++k) {
-            const auto& kp = active[k];
+            const auto& iter = active[k];
+            const auto& prob = solver.problem_[k];
             auto& data = snapshot.trajectory[static_cast<std::size_t>(k)];
-            snapshot.total_cost += kp.cost;
+            snapshot.total_cost += iter.cost;
             for (int i = 0; i < Model::NX; ++i) {
-                data.x[static_cast<std::size_t>(i)] = kp.x(i);
+                data.x[static_cast<std::size_t>(i)] = iter.x(i);
             }
             for (int i = 0; i < Model::NU; ++i) {
-                data.u[static_cast<std::size_t>(i)] = kp.u(i);
+                data.u[static_cast<std::size_t>(i)] = iter.u(i);
             }
             for (int i = 0; i < Model::NP; ++i) {
-                data.p[static_cast<std::size_t>(i)] = kp.p(i);
+                data.p[static_cast<std::size_t>(i)] = prob.p(i);
             }
             for (int i = 0; i < Model::NC; ++i) {
-                data.s[static_cast<std::size_t>(i)] = kp.s(i);
+                data.s[static_cast<std::size_t>(i)] = iter.s(i);
             }
             for (int i = 0; i < Model::NC; ++i) {
-                data.soft_s[static_cast<std::size_t>(i)] = kp.soft_s(i);
+                data.soft_s[static_cast<std::size_t>(i)] = iter.soft_s(i);
             }
             for (int i = 0; i < Model::NC; ++i) {
-                data.lam[static_cast<std::size_t>(i)] = kp.lam(i);
+                data.lam[static_cast<std::size_t>(i)] = iter.lam(i);
             }
         }
 
@@ -640,7 +642,8 @@ public:
         solver.rebuild_solver_components_if_dirty_();
 
         for (int k = 0; k < snapshot.N; ++k) {
-            solver.dt_traj[k] = snapshot.dt_traj[static_cast<std::size_t>(k)];
+            solver.problem_.dt[static_cast<std::size_t>(k)]
+                = snapshot.dt_traj[static_cast<std::size_t>(k)];
         }
 
         auto& traj = solver.trajectory.active();
@@ -653,7 +656,7 @@ public:
                 traj[k].u(i) = src.u[static_cast<std::size_t>(i)];
             }
             for (int i = 0; i < Model::NP; ++i) {
-                traj[k].p(i) = src.p[static_cast<std::size_t>(i)];
+                solver.problem_[k].p(i) = src.p[static_cast<std::size_t>(i)];
             }
             for (int i = 0; i < Model::NC; ++i) {
                 traj[k].s(i) = src.s[static_cast<std::size_t>(i)];
@@ -666,13 +669,8 @@ public:
             }
         }
 
-        solver.trajectory.prepare_candidate();
-        for (int k = 0; k <= snapshot.N; ++k) {
-            const double current_dt = (k < snapshot.N) ? solver.dt_traj[k] : 0.0;
-            detail::evaluate_model_stage<Model>(
-                traj[k], solver.config, current_dt, k == snapshot.N);
-        }
-        detail::normalize_trajectory_objective_scaling<Model>(traj, snapshot.N, solver.config);
+        detail::evaluate_trajectory_and_refresh_scaling<Model>(
+            traj, solver.problem_, solver.linearization_, snapshot.N, solver.config, true);
 
         return result(SnapshotStatus::OK);
     }

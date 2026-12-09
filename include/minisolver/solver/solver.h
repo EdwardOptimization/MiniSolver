@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -41,9 +42,6 @@ namespace minisolver {
 
 template <typename Model, int MAX_N> class SolverSnapshotIO;
 
-// Test-only friend hook. Defined in tests/; forward-declared here so the
-// private `apply_slack_reset_` helper can be exercised in isolation without
-// growing the public API.
 namespace test {
     template <typename, int> struct SolverInternalAccess;
 }
@@ -65,7 +63,7 @@ public:
     using Clock = std::chrono::steady_clock;
     std::map<std::string, double> times;
     std::vector<std::pair<std::string, std::chrono::time_point<Clock>>> stack;
-    bool enabled = false; // Default disabled, use for test memory allocation
+    bool enabled = false;
 
     void start(const std::string& name)
     {
@@ -126,9 +124,17 @@ public:
     static const int NP = Model::NP;
     static constexpr int MAX_N = _MAX_N;
 
-    using Knot = KnotPoint<double, NX, NU, NC, NP>;
-    using TrajectoryType = Trajectory<Knot, MAX_N>;
+    using IterStage = StageIterate<double, NX, NU, NC>;
+    using ProbStage = StageProblemData<double, NC, NP>;
+    using LinStage = StageLinearization<double, NX, NU, NC>;
+    using DirStage = StageDirection<double, NX, NU, NC>;
+
+    using TrajectoryType = Trajectory<IterStage, MAX_N>;
     using TrajArray = typename TrajectoryType::TrajArray;
+    using ProblemDataType = ProblemData<double, NC, NP, MAX_N>;
+    using ProbArray = typename ProblemDataType::StageArray;
+    using LinArray = std::array<LinStage, MAX_N + 1>;
+    using DirArray = std::array<DirStage, MAX_N + 1>;
     using ModelUpdateCallback = ApiStatus (*)(MiniSolver& solver, void* user);
 
     friend class SolverSnapshotIO<Model, MAX_N>;
@@ -136,10 +142,10 @@ public:
 
     MiniSolver(int initial_N, Backend b, SolverConfig conf = SolverConfig())
         : trajectory(validate_horizon_or_throw_(initial_N))
+        , problem_(conf.default_dt)
         , N(validate_horizon_or_throw_(initial_N))
         , config(conf)
     {
-        // Constructor has an explicit backend argument; keep it as the source of truth.
         config.backend = b;
         if (detail::validate_solver_config(config) != ApiStatus::OK
             || !detail::model_integrator_family_compatible<Model>(config.integrator)) {
@@ -147,42 +153,40 @@ public:
         }
         context_.reset_algorithmic(config.mu_init, config.reg_init);
 
-        dt_traj.fill(conf.default_dt);
         rebuild_solver_components_if_dirty_();
 
-        // Pre-size the diagnostic line-search trace so solve()'s push_back
-        // stays pointer-bump only (zero-malloc hot path). If the user later
-        // raises config.max_iters via set_config(), solve() will reserve
-        // again once on the first call at the new size.
         if (conf.max_iters > 0) {
             alpha_log_.reserve(static_cast<size_t>(conf.max_iters));
         }
     }
 
-    // Reset Function
     void reset(ResetOption option = ResetOption::ALG_STATE)
     {
         if (reject_callback_structural_mutation_()) {
             return;
         }
 
-        // 1. Reset Algorithmic Scalars
         context_.reset_algorithmic(config.mu_init, config.reg_init);
-        // 2. Reset Components
         if (line_search) {
             line_search->reset();
         }
         timer.reset();
 
-        // 3. Reset Trajectory Data (Optional)
         if (option == ResetOption::FULL) {
             trajectory.reset();
-
-            // Reset Time Steps to default configuration
-            dt_traj.fill(config.default_dt);
-
-            // Note: This clears parameters (p) too.
-            // You will need to call set_parameter() and set_dt() again after a FULL reset.
+            problem_.reset(config.default_dt);
+            for (auto& l : linearization_) {
+                l.set_zero();
+            }
+            for (auto& d : dir_main_) {
+                d.set_zero();
+            }
+            for (auto& d : dir_aff_) {
+                d.set_zero();
+            }
+            for (auto& d : dir_soc_) {
+                d.set_zero();
+            }
         }
     }
 
@@ -228,10 +232,13 @@ public:
         int old_n = N;
         N = new_n;
         trajectory.resize(N);
+        problem_.resize(old_n, new_n, config.default_dt);
         if (new_n > old_n) {
-            // Initialize new time steps for newly added intervals.
-            for (int k = old_n; k < new_n; ++k) {
-                dt_traj[k] = config.default_dt;
+            for (int k = old_n + 1; k <= new_n; ++k) {
+                linearization_[static_cast<std::size_t>(k)].set_zero();
+                dir_main_[static_cast<std::size_t>(k)].set_zero();
+                dir_aff_[static_cast<std::size_t>(k)].set_zero();
+                dir_soc_[static_cast<std::size_t>(k)].set_zero();
             }
         }
         return ApiStatus::OK;
@@ -244,10 +251,6 @@ public:
         if (reject_callback_structural_mutation_()) {
             return ApiStatus::InvalidArgument;
         }
-        // Backend is fixed at construction time (see ctor note: "explicit
-        // backend argument; keep it as the source of truth"). Preserve it
-        // across set_config so a caller passing a default-constructed conf
-        // doesn't silently switch backends.
         const Backend preserved_backend = config.backend;
         SolverConfig candidate = conf;
         candidate.backend = preserved_backend;
@@ -278,10 +281,6 @@ public:
 
     const SolverInfo& get_info() const { return context_.info; }
 
-    // Expert hook for per-iteration model-data updates. The callback is invoked
-    // once before presolve (iteration count 0) and before every iteration's
-    // model evaluation. It is intended for reference/parameter updates, not for
-    // changing solver configuration or recursively calling solve().
     ApiStatus set_model_update_callback(ModelUpdateCallback callback, void* user = nullptr)
     {
         if (reject_callback_structural_mutation_()) {
@@ -317,9 +316,9 @@ public:
                 return ApiStatus::NonFiniteValue;
             }
         }
-        auto& kp = trajectory[0];
+        auto& iter0 = trajectory[0];
         for (int i = 0; i < NX; ++i) {
-            kp.x(i) = x0[i];
+            iter0.x(i) = x0[static_cast<std::size_t>(i)];
         }
         return ApiStatus::OK;
     }
@@ -351,7 +350,7 @@ public:
         if (!std::isfinite(value)) {
             return ApiStatus::NonFiniteValue;
         }
-        trajectory[stage].p(idx) = value;
+        problem_[stage].p(idx) = value;
         return ApiStatus::OK;
     }
 
@@ -375,7 +374,7 @@ public:
             return ApiStatus::NonFiniteValue;
         }
         for (int k = 0; k <= N; ++k) {
-            trajectory[k].p(idx) = value;
+            problem_[k].p(idx) = value;
         }
         return ApiStatus::OK;
     }
@@ -396,7 +395,7 @@ public:
         if (stage > N || stage < 0 || idx >= NP || idx < 0) {
             return 0.0;
         }
-        return trajectory[stage].p(idx);
+        return problem_[stage].p(idx);
     }
 
     ApiStatus get_parameter(int stage, int idx, double& out) const
@@ -407,7 +406,7 @@ public:
         if (idx >= NP || idx < 0) {
             return ApiStatus::InvalidIndex;
         }
-        out = trajectory[stage].p(idx);
+        out = problem_[stage].p(idx);
         return ApiStatus::OK;
     }
 
@@ -425,10 +424,10 @@ public:
         if (stage > N || stage < 0) {
             return {};
         }
-        const auto& kp = trajectory[stage];
+        const auto& prob = problem_[stage];
         std::vector<double> res(NP);
         for (int i = 0; i < NP; ++i) {
-            res[i] = kp.p(i);
+            res[static_cast<std::size_t>(i)] = prob.p(i);
         }
         return res;
     }
@@ -466,14 +465,14 @@ public:
             MLOG_WARN("Unknown state " << name);
             return ApiStatus::UnknownName;
         }
-        int count = std::min((int)values.size(), N + 1);
+        int count = std::min(static_cast<int>(values.size()), N + 1);
         for (int k = 0; k < count; ++k) {
-            if (!std::isfinite(values[k])) {
+            if (!std::isfinite(values[static_cast<std::size_t>(k)])) {
                 return ApiStatus::NonFiniteValue;
             }
         }
         for (int k = 0; k < count; ++k) {
-            trajectory[k].x(idx) = values[k];
+            trajectory[k].x(idx) = values[static_cast<std::size_t>(k)];
         }
         return ApiStatus::OK;
     }
@@ -485,7 +484,7 @@ public:
             return {};
         }
         std::vector<double> res;
-        res.reserve(N + 1);
+        res.reserve(static_cast<std::size_t>(N + 1));
         for (int k = 0; k <= N; ++k) {
             res.push_back(trajectory[k].x(idx));
         }
@@ -497,10 +496,10 @@ public:
         if (stage > N || stage < 0) {
             return {};
         }
-        const auto& kp = trajectory[stage];
+        const auto& iter = trajectory[stage];
         std::vector<double> res(NX);
         for (int i = 0; i < NX; ++i) {
-            res[i] = kp.x(i);
+            res[static_cast<std::size_t>(i)] = iter.x(i);
         }
         return res;
     }
@@ -561,14 +560,14 @@ public:
             MLOG_WARN("Unknown control " << name);
             return ApiStatus::UnknownName;
         }
-        int count = std::min((int)values.size(), N);
+        int count = std::min(static_cast<int>(values.size()), N);
         for (int k = 0; k < count; ++k) {
-            if (!std::isfinite(values[k])) {
+            if (!std::isfinite(values[static_cast<std::size_t>(k)])) {
                 return ApiStatus::NonFiniteValue;
             }
         }
         for (int k = 0; k < count; ++k) {
-            trajectory[k].u(idx) = values[k];
+            trajectory[k].u(idx) = values[static_cast<std::size_t>(k)];
         }
         return ApiStatus::OK;
     }
@@ -580,7 +579,7 @@ public:
             return {};
         }
         std::vector<double> res;
-        res.reserve(N);
+        res.reserve(static_cast<std::size_t>(N));
         for (int k = 0; k < N; ++k) {
             res.push_back(trajectory[k].u(idx));
         }
@@ -592,10 +591,10 @@ public:
         if (stage >= N || stage < 0) {
             return {};
         }
-        const auto& kp = trajectory[stage];
+        const auto& iter = trajectory[stage];
         std::vector<double> res(NU);
         for (int i = 0; i < NU; ++i) {
-            res[i] = kp.u(i);
+            res[static_cast<std::size_t>(i)] = iter.u(i);
         }
         return res;
     }
@@ -624,10 +623,6 @@ public:
     }
 
     // 5. Slack / Dual Access
-    // These read and write internal scaled units: with constraint row scaling
-    // active, s = row_scale * s_model and lam = (objective_scale / row_scale) *
-    // lam_model. No raw copy is stored, so unscaling them is a separate decision
-    // on the whole primal-dual surface (see docs/contracts/scaling-contract.md).
     ApiStatus set_slack_guess(int stage, int idx, double value)
     {
         if (stage > N || stage < 0) {
@@ -663,10 +658,10 @@ public:
         if (stage > N || stage < 0) {
             return {};
         }
-        const auto& kp = trajectory[stage];
+        const auto& iter = trajectory[stage];
         std::vector<double> res(NC);
         for (int i = 0; i < NC; ++i) {
-            res[i] = kp.s(i);
+            res[static_cast<std::size_t>(i)] = iter.s(i);
         }
         return res;
     }
@@ -676,10 +671,10 @@ public:
         if (stage > N || stage < 0) {
             return {};
         }
-        const auto& kp = trajectory[stage];
+        const auto& iter = trajectory[stage];
         std::vector<double> res(NC);
         for (int i = 0; i < NC; ++i) {
-            res[i] = kp.lam(i);
+            res[static_cast<std::size_t>(i)] = iter.lam(i);
         }
         return res;
     }
@@ -733,15 +728,8 @@ public:
         return trajectory[stage].cost_unscaled;
     }
 
-    // Per-solve line-search α trace. Appended once per accepted/rejected
-    // line-search attempt inside solve(); cleared at solve() entry. Empty
-    // outside of a solve. Purely diagnostic.
     const std::vector<double>& get_alpha_log() const { return alpha_log_; }
 
-    // Helper to get constraint value.
-    // Returns the raw model-unit residual (SCALE-001); internal constraint row
-    // scaling must not be observable here. Note that get_slack()/get_dual() still
-    // report internal scaled units.
     double get_constraint_val(int stage, int idx) const
     {
         if (stage > N || stage < 0 || idx >= NC || idx < 0) {
@@ -761,15 +749,15 @@ public:
                 return ApiStatus::NonFiniteValue;
             }
         }
-        int count = std::min((int)dts.size(), N);
+        int count = std::min(static_cast<int>(dts.size()), N);
         for (int i = 0; i < count; ++i) {
-            dt_traj[i] = dts[i];
+            problem_.dt[static_cast<std::size_t>(i)] = dts[static_cast<std::size_t>(i)];
         }
 
-        // [FIX] Initialize remaining steps to avoid garbage values
-        double fill_val = (count > 0) ? dts[count - 1] : config.default_dt;
+        double fill_val
+            = (count > 0) ? dts[static_cast<std::size_t>(count - 1)] : config.default_dt;
         for (int i = count; i < MAX_N; ++i) {
-            dt_traj[i] = fill_val;
+            problem_.dt[static_cast<std::size_t>(i)] = fill_val;
         }
         return ApiStatus::OK;
     }
@@ -779,7 +767,7 @@ public:
         if (!std::isfinite(dt)) {
             return ApiStatus::NonFiniteValue;
         }
-        dt_traj.fill(dt);
+        problem_.dt.fill(dt);
         return ApiStatus::OK;
     }
 
@@ -787,8 +775,8 @@ public:
     {
         auto& traj = trajectory.active();
         for (int k = 0; k < N; ++k) {
-            double current_dt = dt_traj[k];
-            traj[k + 1].x = detail::dispatch_integrate<Model>(traj[k].x, traj[k].u, traj[k].p,
+            double current_dt = problem_.dt[static_cast<std::size_t>(k)];
+            traj[k + 1].x = detail::dispatch_integrate<Model>(traj[k].x, traj[k].u, problem_[k].p,
                 current_dt, config.integrator, config.newton_config);
         }
     }
@@ -857,8 +845,7 @@ private:
 
     double active_objective_scale_() const
     {
-        return detail::objective_scaling_active(config) ? trajectory.active()[0].objective_scale
-                                                        : 1.0;
+        return detail::objective_scaling_active(config) ? problem_.objective_scale : 1.0;
     }
 
     double internal_barrier_mu_(double raw_mu) const { return active_objective_scale_() * raw_mu; }
@@ -1011,21 +998,13 @@ private:
             raw_barrier_mu_(context_.solve.mu), raw_barrier_mu_(last_mu));
     }
 
-    StepResidualSummary evaluate_step_model_(TrajArray& traj)
+    StepResidualSummary summarize_step_residuals_(const TrajArray& traj) const
     {
         StepResidualSummary summary;
         summary.barrier_mu = context_.solve.mu;
         const double mu_eval = summary.barrier_mu;
         double total_gap = 0.0;
         int total_gap_dim = 0;
-        const double objective_scale = traj[0].objective_scale;
-
-        for (int k = 0; k <= N; ++k) {
-            double current_dt = (k < N) ? dt_traj[k] : 0.0;
-
-            detail::evaluate_model_stage<Model>(traj[k], config, current_dt, k == N);
-        }
-        detail::apply_trajectory_objective_scale<Model>(traj, N, config, objective_scale);
 
         for (int k = 0; k <= N; ++k) {
             for (int i = 0; i < NC; ++i) {
@@ -1043,12 +1022,10 @@ private:
                 total_gap += gap;
                 total_gap_dim += 1;
 
-                // L1 soft constraint has an additional complementarity pair.
-                // Same-row L1+L2 uses z = w1 + w2*soft_s - lam.
-                if (detail::active_l1_soft_constraint<Model>(traj[k], i, config)) {
+                if (detail::active_l1_soft_constraint<Model>(problem_[k], i, config)) {
                     const double soft_s = traj[k].soft_s(i);
                     const double soft_dual
-                        = detail::l1_soft_dual_gap_from_values<Model>(traj[k], i, lam, soft_s);
+                        = detail::l1_soft_dual_gap_from_values<Model>(problem_[k], i, lam, soft_s);
                     const double soft_gap = soft_s * soft_dual;
                     double comp_soft = std::abs(soft_s * soft_dual - mu_eval);
                     if (comp_soft > summary.max_barrier_complementarity_residual) {
@@ -1059,7 +1036,7 @@ private:
                     }
 
                     const double avg_soft_dual = detail::positive_l1_soft_dual_gap(
-                        soft_dual, traj[k].l1_weight(i), config);
+                        soft_dual, problem_[k].l1_weight(i), config);
                     total_gap += soft_s * avg_soft_dual;
                     total_gap_dim += 1;
                 }
@@ -1072,6 +1049,13 @@ private:
         return summary;
     }
 
+    StepResidualSummary evaluate_step_model_(TrajArray& traj)
+    {
+        detail::evaluate_trajectory_and_refresh_scaling<Model>(
+            traj, problem_, linearization_, N, config, false);
+        return summarize_step_residuals_(traj);
+    }
+
     StepResidualSummary evaluate_derivatives_phase_(TrajArray& traj)
     {
         timer.start("Derivatives");
@@ -1082,8 +1066,6 @@ private:
 
     void update_barrier_for_step_(const StepResidualSummary& residuals)
     {
-        // In Mehrotra mode, mu is updated dynamically inside the step via predictor-corrector
-        // logic. We only use update_barrier for Monotone/Adaptive strategies or as a fallback.
         if (config.barrier_strategy != BarrierStrategy::MEHROTRA) {
             update_barrier(
                 residuals.max_barrier_complementarity_residual, residuals.avg_complementarity_gap);
@@ -1092,7 +1074,7 @@ private:
 
     detail::DualResidualResult compute_dual_infeasibility_(const TrajArray& traj) const
     {
-        return detail::evaluate_reduced_dual_residual(traj, N);
+        return detail::evaluate_reduced_dual_residual(traj, linearization_, N);
     }
 
     void increase_regularization_after_failed_solve_(bool clamp_to_min)
@@ -1107,12 +1089,13 @@ private:
         }
     }
 
-    bool solve_linear_system_with_retries_(
-        TrajArray& traj, double target_mu, const TrajArray* affine_traj, bool clamp_reg_to_min)
+    bool solve_linear_system_with_retries_(const TrajArray& traj, DirArray& dir_out,
+        double target_mu, const DirArray* affine_dir, bool clamp_reg_to_min)
     {
         for (int attempt = 0; attempt < config.linear_solve_max_attempts; ++attempt) {
-            const LinearSolveResult linear_result = linear_solver->solve(traj, N, target_mu,
-                context_.solve.reg, config.inertia_strategy, config, affine_traj);
+            const LinearSolveResult linear_result
+                = linear_solver->solve(traj, problem_.stages, linearization_, dir_out, N, target_mu,
+                    context_.solve.reg, config.inertia_strategy, config, affine_dir);
             record_linear_solver_diagnostics_(linear_result);
             if (linear_result.ok) {
                 return true;
@@ -1145,23 +1128,6 @@ private:
         }
     }
 
-    void prepare_direction_workspace_()
-    {
-        // Candidate buffer preparation (shared by Mehrotra predictor and direction-refinement
-        // backup). Both features need a full copy of the current linearized system (A, B, Q, R).
-        // - Mehrotra: uses it as the affine solve workspace
-        // - Direction refinement: uses it to access original A, B matrices after Riccati overwrites
-        //   active.
-        // Note: The Mehrotra affine solve only modifies solver workspace (Q_bar, R_bar, K, dx...)
-        // but NOT model derivatives (A, B, C, D, Q, R, f_resid, x), so the backup remains valid
-        // even after the affine solve.
-        bool need_candidate_backup = (config.barrier_strategy == BarrierStrategy::MEHROTRA)
-            || config.direction_refinement != DirectionRefinementMode::NONE;
-        if (need_candidate_backup) {
-            trajectory.prepare_candidate_full();
-        }
-    }
-
     struct FractionToBoundaryResult {
         double primal = 1.0;
         double dual = 1.0;
@@ -1169,15 +1135,20 @@ private:
         double combined() const { return std::min(primal, dual); }
     };
 
-    FractionToBoundaryResult compute_fraction_to_boundary_(const TrajArray& direction_traj) const
+    template <typename StepArray>
+    FractionToBoundaryResult compute_fraction_to_boundary_(
+        const TrajArray& base_traj, const StepArray& step_array) const
     {
         FractionToBoundaryResult alpha;
         for (int k = 0; k <= N; ++k) {
+            const auto& iter = base_traj[k];
+            const auto& prob = problem_[k];
+            const auto& step = step_array[k];
             for (int i = 0; i < NC; ++i) {
-                double s = direction_traj[k].s(i);
-                double ds = direction_traj[k].ds(i);
-                double lam = direction_traj[k].lam(i);
-                double dlam = direction_traj[k].dlam(i);
+                double s = iter.s(i);
+                double ds = step.ds(i);
+                double lam = iter.lam(i);
+                double dlam = step.dlam(i);
 
                 if (ds < 0) {
                     double a = -s / ds;
@@ -1192,18 +1163,17 @@ private:
                     }
                 }
 
-                // L1/mixed soft: soft_s > 0 and z = w1 + w2*soft_s - lam > 0.
-                if (detail::active_l1_soft_constraint<Model>(direction_traj[k], i, config)) {
-                    double soft_s = direction_traj[k].soft_s(i);
-                    double dsoft_s = direction_traj[k].dsoft_s(i);
+                if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
+                    double soft_s = iter.soft_s(i);
+                    double dsoft_s = step.dsoft_s(i);
                     if (dsoft_s < 0) {
                         double a = -soft_s / dsoft_s;
                         if (a < alpha.primal) {
                             alpha.primal = a;
                         }
                     }
-                    double soft_dual = detail::l1_soft_dual_gap<Model>(direction_traj[k], i);
-                    double dsoft_dual = detail::l1_soft_dual_direction<Model>(direction_traj[k], i);
+                    double soft_dual = detail::l1_soft_dual_gap<Model>(iter, prob, i);
+                    double dsoft_dual = detail::l1_soft_dual_direction<Model>(step, prob, i);
                     if (dsoft_dual < 0) {
                         double a = -soft_dual / dsoft_dual;
                         if (a < alpha.dual) {
@@ -1216,16 +1186,20 @@ private:
         return alpha;
     }
 
-    double compute_affine_barrier_mu_(const TrajArray& base_traj, const TrajArray& affine_traj,
+    template <typename StepArray>
+    double compute_affine_barrier_mu_(const TrajArray& base_traj, const StepArray& affine_step,
         double alpha_primal_aff, double alpha_dual_aff) const
     {
         double total_comp = 0.0;
         int total_dim = 0;
 
         for (int k = 0; k <= N; ++k) {
+            const auto& iter = base_traj[k];
+            const auto& prob = problem_[k];
+            const auto& aff = affine_step[k];
             for (int i = 0; i < NC; ++i) {
-                double s_new = base_traj[k].s(i) + alpha_primal_aff * affine_traj[k].ds(i);
-                double lam_new = base_traj[k].lam(i) + alpha_dual_aff * affine_traj[k].dlam(i);
+                double s_new = iter.s(i) + alpha_primal_aff * aff.ds(i);
+                double lam_new = iter.lam(i) + alpha_dual_aff * aff.dlam(i);
                 if (s_new < 0) {
                     s_new = detail::barrier_floor(config);
                 }
@@ -1235,16 +1209,14 @@ private:
                 total_comp += s_new * lam_new;
                 total_dim++;
 
-                // L1/mixed soft pair: soft_s * (w1 + w2*soft_s - lam).
-                if (detail::active_l1_soft_constraint<Model>(base_traj[k], i, config)) {
-                    const double w = base_traj[k].l1_weight(i);
-                    double soft_s_new
-                        = base_traj[k].soft_s(i) + alpha_primal_aff * affine_traj[k].dsoft_s(i);
+                if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
+                    const double w = prob.l1_weight(i);
+                    double soft_s_new = iter.soft_s(i) + alpha_primal_aff * aff.dsoft_s(i);
                     if (soft_s_new < 0) {
                         soft_s_new = detail::barrier_floor(config);
                     }
-                    double soft_dual_new = detail::l1_soft_dual_gap_from_values<Model>(
-                        base_traj[k], i, lam_new, soft_s_new);
+                    double soft_dual_new
+                        = detail::l1_soft_dual_gap_from_values<Model>(prob, i, lam_new, soft_s_new);
                     if (soft_dual_new < detail::l1_soft_dual_floor(w, config)) {
                         soft_dual_new = detail::l1_soft_dual_floor(w, config);
                     }
@@ -1259,9 +1231,6 @@ private:
 
     void maybe_decay_regularization_after_solve_(bool solve_success)
     {
-        // A successful Riccati factorization only says the linearized KKT was factorizable at
-        // the current reg; it says nothing about whether the resulting step is admissible.
-        // The last accepted line-search α is a composite proxy for step quality.
         if (solve_success && context_.solve.reg > config.reg_min
             && context_.metrics.last_alpha > 0.5) {
             context_.solve.reg
@@ -1269,21 +1238,17 @@ private:
         }
     }
 
-    void apply_direction_refinement_if_enabled_(TrajArray& traj, bool solve_success)
+    void apply_direction_refinement_if_enabled_(const TrajArray& traj, bool solve_success)
     {
         if (!solve_success || config.direction_refinement == DirectionRefinementMode::NONE) {
             return;
         }
-        // Pass 'traj' (which contains solution dx, du) and 'candidate' (which contains original
-        // system).
         linear_solver->refine_direction(
-            traj, trajectory.candidate(), N, context_.solve.mu, context_.solve.reg, config);
+            traj, linearization_, dir_main_, N, context_.solve.mu, context_.solve.reg, config);
     }
 
     void update_metrics_after_globalization_(double max_dual_inf)
     {
-        // For outer-loop heuristics (e.g. cost stagnation), store feasibility of the *current*
-        // iterate, i.e. after line-search has potentially swapped buffers.
         context_.metrics.last_prim_inf = compute_unscaled_max_violation(trajectory.active());
         context_.metrics.last_dual_inf = raw_objective_quantity_(max_dual_inf);
     }
@@ -1297,10 +1262,6 @@ private:
     {
         bool recovered = false;
 
-        // Step 1: Slack Reset (With counter protection)
-        // Only allow attempt when slack_reset_consecutive_count < 1.
-        // This means if SlackReset was used in the last iteration but Alpha=0 still (dead
-        // loop), this time we force skipping Step 1 and go directly to Step 2 (Restoration).
         if (config.enable_slack_reset && alpha < config.slack_reset_trigger
             && context_.solve.slack_reset_consecutive_count < 1) {
             if (config.print_level >= PrintLevel::DEBUG) {
@@ -1309,14 +1270,13 @@ private:
             }
 
             apply_slack_reset_(traj_after_ls);
-            // Try one solve to see if a valid direction can be obtained
-            const LinearSolveResult linear_result = linear_solver->solve(traj_after_ls, N,
-                context_.solve.mu, context_.solve.reg, config.inertia_strategy, config);
+            const LinearSolveResult linear_result
+                = linear_solver->solve(traj_after_ls, problem_.stages, linearization_, dir_main_, N,
+                    context_.solve.mu, context_.solve.reg, config.inertia_strategy, config);
             record_linear_solver_diagnostics_(linear_result);
             recovered = linear_result.ok;
 
             if (recovered) {
-                // Mark: If this Reset failed to get us out of trouble, disallow it next time
                 context_.solve.slack_reset_consecutive_count++;
             }
         } else if (config.enable_slack_reset && context_.solve.slack_reset_consecutive_count >= 1) {
@@ -1325,11 +1285,8 @@ private:
             }
         }
 
-        // Step 2: Feasibility Restoration (If Step 1 failed or was skipped)
         if (!recovered && config.enable_feasibility_restoration) {
             recovered = feasibility_restoration();
-            // If restoration succeeded (state x moved), we can reset the counter, allowing
-            // SlackReset to be used again in the future
             if (recovered) {
                 context_.solve.slack_reset_consecutive_count = 0;
                 reset_residual_stagnation_monitor_();
@@ -1343,9 +1300,6 @@ private:
     {
         GlobalizationResult result;
 
-        // Notify the line search if μ made a meaningful decrease during this step so
-        // it can discard barrier-dependent history (filter entries, ratcheted merit_nu)
-        // without wiping history on sub-percent strictness-margin nudges.
         if (line_search
             && detail::BarrierUpdateKernel::is_meaningful_decrease(
                 context_.solve.mu, barrier_mu_at_residual_eval)) {
@@ -1353,8 +1307,9 @@ private:
         }
 
         timer.start("Line Search");
-        const LineSearchResult line_search_result = line_search->search(
-            trajectory, *linear_solver, dt_traj, context_.solve.mu, context_.solve.reg, config);
+        const LineSearchResult line_search_result
+            = line_search->search(trajectory, problem_, linearization_, dir_main_, *linear_solver,
+                dir_soc_, context_.solve.mu, context_.solve.reg, config);
         record_line_search_diagnostics_(line_search_result);
         result.alpha = line_search_result.alpha;
         alpha_log_.push_back(result.alpha);
@@ -1365,11 +1320,9 @@ private:
             result.status = line_search_result.status;
             return result;
         }
-        // IMPORTANT: line_search may swap trajectory buffers.
-        // Do not use references to trajectory.active() taken before this call.
+
         auto& traj_after_ls = trajectory.active();
 
-        // If step size is valid, reset the counter.
         if (result.alpha > 1e-8) {
             context_.solve.slack_reset_consecutive_count = 0;
         } else {
@@ -1387,7 +1340,6 @@ private:
             result.recovered = attempt_tiny_step_recovery_(traj_after_ls, result.alpha);
 
             if (!result.recovered) {
-                // Both Slack Reset and Feasibility Restoration failed (or were disabled).
                 context_.info.line_search_failed = true;
                 timer.stop();
                 print_iteration_log(result.alpha);
@@ -1406,25 +1358,19 @@ private:
         return result;
     }
 
-    bool compute_mehrotra_direction_(TrajArray& traj)
+    bool compute_mehrotra_direction_(const TrajArray& traj)
     {
-        // 1. Affine Step (Predictor)
-        // Candidate already prepared by prepare_direction_workspace_().
-        auto& affine_traj = trajectory.candidate();
-
-        bool aff_success = solve_linear_system_with_retries_(affine_traj, 0.0, nullptr, true);
+        bool aff_success = solve_linear_system_with_retries_(traj, dir_aff_, 0.0, nullptr, true);
         if (!aff_success) {
             return false;
         }
 
-        // Calc max step for affine direction.
-        // Must cover hard slack (s, lam) AND L1 soft variables (soft_s, w-lam).
-        FractionToBoundaryResult alpha_aff = compute_fraction_to_boundary_(affine_traj);
+        FractionToBoundaryResult alpha_aff = compute_fraction_to_boundary_(traj, dir_aff_);
 
         double mu_curr = context_.solve.mu;
-        const double current_gap = compute_affine_barrier_mu_(traj, affine_traj, 0.0, 0.0);
+        const double current_gap = compute_affine_barrier_mu_(traj, dir_aff_, 0.0, 0.0);
         double mu_aff
-            = compute_affine_barrier_mu_(traj, affine_traj, alpha_aff.primal, alpha_aff.dual);
+            = compute_affine_barrier_mu_(traj, dir_aff_, alpha_aff.primal, alpha_aff.dual);
         context_.metrics.last_mu_aff = mu_aff;
         context_.metrics.last_alpha_aff = alpha_aff.combined();
 
@@ -1436,14 +1382,13 @@ private:
         double mu_target = detail::BarrierUpdateKernel::mehrotra_target_mu(config, mu_curr, mu_aff,
             alpha_aff.combined(), internal_barrier_mu_(config.mu_final), current_gap);
 
-        // 2. Corrector Step
-        // Solve with mu_target and affine correction term.
         bool solve_success = false;
         if (config.enable_corrector) {
-            solve_success = solve_linear_system_with_retries_(traj, mu_target, &affine_traj, false);
+            solve_success
+                = solve_linear_system_with_retries_(traj, dir_main_, mu_target, &dir_aff_, false);
         } else {
-            // Predictor only: update mu target but do not add correction term.
-            solve_success = solve_linear_system_with_retries_(traj, mu_target, nullptr, false);
+            solve_success
+                = solve_linear_system_with_retries_(traj, dir_main_, mu_target, nullptr, false);
         }
 
         if (solve_success) {
@@ -1452,12 +1397,12 @@ private:
         return solve_success;
     }
 
-    bool compute_direction_linear_solve_(TrajArray& traj)
+    bool compute_direction_linear_solve_(const TrajArray& traj)
     {
         if (config.barrier_strategy == BarrierStrategy::MEHROTRA) {
             return compute_mehrotra_direction_(traj);
         }
-        return solve_linear_system_with_retries_(traj, context_.solve.mu, nullptr, true);
+        return solve_linear_system_with_retries_(traj, dir_main_, context_.solve.mu, nullptr, true);
     }
 
     bool is_unsupported_backend_requested_() const
@@ -1475,9 +1420,7 @@ private:
             return result;
         }
 
-        // Direction check after Riccati: scan the whole valid horizon so a
-        // later-stage slack/dual/state NaN cannot hide behind a finite dx0/du0.
-        if (has_invalid_search_direction(traj)) {
+        if (has_invalid_search_direction(dir_main_)) {
             if (config.print_level >= PrintLevel::INFO) {
                 MLOG_ERROR("Numerical Error: invalid search direction detected.");
             }
@@ -1494,7 +1437,7 @@ private:
         return result;
     }
 
-    DirectionResult compute_search_direction_(TrajArray& traj)
+    DirectionResult compute_search_direction_(const TrajArray& traj)
     {
         if (is_unsupported_backend_requested_()) {
 #ifdef USE_CUDA
@@ -1508,28 +1451,9 @@ private:
         }
 
         timer.start("Linear Solve");
-        prepare_direction_workspace_();
-
         bool solve_success = compute_direction_linear_solve_(traj);
-
-        // Gate reg decay on step quality.
-        // The line search's accepted α is a composite proxy — direction
-        // quality, barrier fraction-to-boundary, and filter/merit acceptance
-        // all feed into it. A small α is necessary (not sufficient) for
-        // distrusting the current reg level; decaying on `solve_success`
-        // alone drives reg through α-collapse regions and pins it to
-        // reg_min. Threshold 0.5 is a small-step heuristic chosen
-        // empirically (see .claude/debug/reg-decay-too-aggressive-on-alpha-collapse
-        // for traces — case resolved two of three failure metrics with
-        // this value; matches informal IPM/SQP tuning convention).
-        // Interaction note: feasibility_restoration() does not touch
-        // context_.metrics.last_alpha, so after a collapse-triggered restoration the gate
-        // stays closed until the next accepted line-search step. That is
-        // the conservative behavior we want post-recovery.
         maybe_decay_regularization_after_solve_(solve_success);
-
         apply_direction_refinement_if_enabled_(traj, solve_success);
-
         timer.stop();
 
         DirectionResult result = validate_search_direction_(traj, solve_success);
@@ -1571,29 +1495,18 @@ private:
         }
 
         double total_cost = 0.0;
-        double max_dual_inf = 0.0;
         double min_slack = 1e9;
-        auto& traj = trajectory.active();
-
-        // Use helper for Primal Inf
-        double max_prim_inf = compute_max_violation(traj);
+        const auto& traj = trajectory.active();
+        const double max_prim_inf = compute_max_violation(traj);
+        const double max_dual_inf = context_.direction.max_dual_inf;
 
         for (int k = 0; k <= N; ++k) {
-            const auto& kp = traj[k];
-            total_cost += kp.cost_unscaled;
+            const auto& iter = traj[k];
+            total_cost += iter.cost_unscaled;
             for (int i = 0; i < NC; ++i) {
-                if (kp.s(i) < min_slack) {
-                    min_slack = kp.s(i);
+                if (iter.s(i) < min_slack) {
+                    min_slack = iter.s(i);
                 }
-            }
-            // q_bar contains Vx (cost-to-go gradient / dynamics multiplier).
-            // It is NOT a residual and should not be zero.
-            // Only r_bar (control gradient) should be zero.
-            double g_norm = 0.0; // MatOps::norm_inf(kp.q_bar);
-            double r_norm = MatOps::norm_inf(kp.r_bar);
-            double dual = std::max(g_norm, r_norm);
-            if (dual > max_dual_inf) {
-                max_dual_inf = dual;
             }
         }
 
@@ -1620,59 +1533,60 @@ private:
 #endif
     }
 
-    bool has_nans(const typename TrajectoryType::TrajArray& t) const
+    bool has_nans(const TrajArray& t) const
     {
-        // Historical name: this is the invalid-number guard for solve hot-path data.
-        // Use bit-level finite checks so Inf is rejected even under -ffast-math.
+        if (!MatOps::is_finite_scalar(problem_.objective_scale)) {
+            return true;
+        }
         for (int k = 0; k <= N; ++k) {
-            const auto& kp = t[k];
-            if (!MatOps::all_finite(kp.x) || !MatOps::all_finite(kp.u) || !MatOps::all_finite(kp.p)
-                || !MatOps::all_finite(kp.s) || !MatOps::all_finite(kp.lam)
-                || !MatOps::all_finite(kp.soft_s)) {
+            const auto& iter = t[k];
+            const auto& prob = problem_[k];
+            const auto& lin = linearization_[k];
+            const auto& dir = dir_main_[k];
+            if (!MatOps::all_finite(iter.x) || !MatOps::all_finite(iter.u)
+                || !MatOps::all_finite(prob.p) || !MatOps::all_finite(iter.s)
+                || !MatOps::all_finite(iter.lam) || !MatOps::all_finite(iter.soft_s)
+                || !MatOps::all_finite(prob.constraint_row_scale)) {
                 return true;
             }
-            if (!MatOps::all_finite(kp.dx) || !MatOps::all_finite(kp.du)
-                || !MatOps::all_finite(kp.ds) || !MatOps::all_finite(kp.dlam)
-                || !MatOps::all_finite(kp.dsoft_s)) {
+            if (!MatOps::all_finite(dir.dx) || !MatOps::all_finite(dir.du)
+                || !MatOps::all_finite(dir.ds) || !MatOps::all_finite(dir.dlam)
+                || !MatOps::all_finite(dir.dsoft_s)) {
                 return true;
             }
-            if (!MatOps::is_finite_scalar(kp.cost)) {
+            if (!MatOps::is_finite_scalar(iter.cost)
+                || !MatOps::is_finite_scalar(iter.cost_unscaled)) {
                 return true;
             }
-            if (!MatOps::is_finite_scalar(kp.cost_unscaled)
-                || !MatOps::is_finite_scalar(kp.objective_scale)) {
-                return true;
-            }
-            // Model outputs — invalid numbers here propagate into barrier/Riccati.
-            if (!MatOps::all_finite(kp.g_val) || !MatOps::all_finite(kp.g_true)
-                || !MatOps::all_finite(kp.f_resid) || !MatOps::all_finite(kp.A)
-                || !MatOps::all_finite(kp.B) || !MatOps::all_finite(kp.C)
-                || !MatOps::all_finite(kp.D) || !MatOps::all_finite(kp.Q)
-                || !MatOps::all_finite(kp.R) || !MatOps::all_finite(kp.H)
-                || !MatOps::all_finite(kp.q) || !MatOps::all_finite(kp.r)) {
+            if (!MatOps::all_finite(iter.g_val) || !MatOps::all_finite(iter.g_true)
+                || !MatOps::all_finite(iter.f_resid) || !MatOps::all_finite(lin.A)
+                || !MatOps::all_finite(lin.B) || !MatOps::all_finite(lin.C)
+                || !MatOps::all_finite(lin.D) || !MatOps::all_finite(lin.Q)
+                || !MatOps::all_finite(lin.R) || !MatOps::all_finite(lin.H)
+                || !MatOps::all_finite(lin.q) || !MatOps::all_finite(lin.r)) {
                 return true;
             }
         }
         return false;
     }
 
-    bool has_invalid_search_direction(const typename TrajectoryType::TrajArray& t) const
+    bool has_invalid_search_direction(const DirArray& d_arr) const
     {
         for (int k = 0; k <= N; ++k) {
-            const auto& kp = t[k];
+            const auto& d = d_arr[k];
             for (int i = 0; i < NX; ++i) {
-                if (!MatOps::is_finite_scalar(kp.dx(i))) {
+                if (!MatOps::is_finite_scalar(d.dx(i))) {
                     return true;
                 }
             }
             for (int i = 0; i < NU; ++i) {
-                if (!MatOps::is_finite_scalar(kp.du(i))) {
+                if (!MatOps::is_finite_scalar(d.du(i))) {
                     return true;
                 }
             }
             for (int i = 0; i < NC; ++i) {
-                if (!MatOps::is_finite_scalar(kp.ds(i)) || !MatOps::is_finite_scalar(kp.dlam(i))
-                    || !MatOps::is_finite_scalar(kp.dsoft_s(i))) {
+                if (!MatOps::is_finite_scalar(d.ds(i)) || !MatOps::is_finite_scalar(d.dlam(i))
+                    || !MatOps::is_finite_scalar(d.dsoft_s(i))) {
                     return true;
                 }
             }
@@ -1680,29 +1594,30 @@ private:
         return false;
     }
 
-    bool has_valid_primal_dual_guess(const typename TrajectoryType::TrajArray& t) const
+    bool has_valid_primal_dual_guess(const TrajArray& t) const
     {
         for (int k = 0; k <= N; ++k) {
-            const auto& kp = t[k];
-            if (!MatOps::all_finite(kp.x) || !MatOps::all_finite(kp.u)
-                || !MatOps::all_finite(kp.p)) {
+            const auto& iter = t[k];
+            const auto& prob = problem_[k];
+            if (!MatOps::all_finite(iter.x) || !MatOps::all_finite(iter.u)
+                || !MatOps::all_finite(prob.p)) {
                 return false;
             }
-            if (!MatOps::all_finite(kp.s) || !MatOps::all_finite(kp.lam)) {
+            if (!MatOps::all_finite(iter.s) || !MatOps::all_finite(iter.lam)) {
                 return false;
             }
 
             for (int i = 0; i < NC; ++i) {
-                if (kp.s(i) <= 0.0 || kp.lam(i) <= 0.0) {
+                if (iter.s(i) <= 0.0 || iter.lam(i) <= 0.0) {
                     return false;
                 }
 
-                if (detail::active_l1_soft_constraint<Model>(kp, i, config)) {
-                    const double w = kp.l1_weight(i);
-                    if (!MatOps::is_finite_scalar(kp.soft_s(i)) || kp.soft_s(i) <= 0.0) {
+                if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
+                    const double w = prob.l1_weight(i);
+                    if (!MatOps::is_finite_scalar(iter.soft_s(i)) || iter.soft_s(i) <= 0.0) {
                         return false;
                     }
-                    if (detail::l1_soft_dual_gap<Model>(kp, i)
+                    if (detail::l1_soft_dual_gap<Model>(iter, prob, i)
                         <= detail::l1_soft_dual_floor(w, config)) {
                         return false;
                     }
@@ -1725,70 +1640,47 @@ private:
         context_.solve.reg = config.restoration_reg;
 
         auto& traj = trajectory.active();
-        const double objective_scale = traj[0].objective_scale;
         bool success = false;
-        auto refresh_trajectory_model = [this, &traj, objective_scale]() {
-            for (int k = 0; k <= N; ++k) {
-                double current_dt = (k < N) ? dt_traj[k] : 0.0;
-                detail::evaluate_model_stage<Model>(traj[k], config, current_dt, k == N);
-            }
-            detail::apply_trajectory_objective_scale<Model>(traj, N, config, objective_scale);
+        auto refresh_trajectory_model = [this, &traj]() {
+            detail::evaluate_trajectory_and_refresh_scaling<Model>(
+                traj, problem_, linearization_, N, config, false);
         };
 
         refresh_trajectory_model();
         const double violation_before = compute_max_violation(traj);
 
         for (int r_iter = 0; r_iter < config.max_restoration_iters; ++r_iter) {
-            for (int k = 0; k <= N; ++k) {
-                double current_dt = (k < N) ? dt_traj[k] : 0.0;
-                detail::evaluate_model_stage<Model>(traj[k], config, current_dt, k == N);
-            }
-            detail::apply_trajectory_objective_scale<Model>(traj, N, config, objective_scale);
+            refresh_trajectory_model();
 
             for (int k = 0; k <= N; ++k) {
-                traj[k].Q.setIdentity();
-                traj[k].q.setZero();
-                traj[k].H.setZero();
+                linearization_[k].Q.setIdentity();
+                linearization_[k].q.setZero();
+                linearization_[k].H.setZero();
 
                 if (k < N) {
-                    traj[k].R.setIdentity();
-                    traj[k].r.setZero();
+                    linearization_[k].R.setIdentity();
+                    linearization_[k].r.setZero();
                 } else {
-                    traj[k].R.setZero();
-                    traj[k].r.setZero();
+                    linearization_[k].R.setZero();
+                    linearization_[k].r.setZero();
                 }
             }
 
-            // Restoration linear solve.
-            // Quadratic-penalty feasibility restoration:
-            // Minimizing 0.5*||dx||^2 + 0.5*rho*||C*dx + D*du + g + s||^2
-            // This pulls the solution towards the constraint manifold more aggressively than simple
-            // min-norm. This is a restoration heuristic, not a full ALADIN or augmented-Lagrangian
-            // outer loop.
-            double rho = 1000.0; // Fixed quadratic restoration penalty.
+            const double rho = 1000.0;
             for (int k = 0; k <= N; ++k) {
-                auto& kp = traj[k];
+                const auto& iter = traj[k];
+                auto& l = linearization_[k];
 
-                // Q += rho * C^T * C
-                kp.Q.noalias() += rho * kp.C.transpose() * kp.C;
-
-                // R += rho * D^T * D
-                kp.R.noalias() += rho * kp.D.transpose() * kp.D;
-
-                // H += rho * D^T * C (Cross term)
-                kp.H.noalias() += rho * kp.D.transpose() * kp.C;
-
-                // q += rho * C^T * g_val
-                // Note: Restoration usually ignores 's' in the quadratic penalty approximation
-                // or treats it as fixed residuals g_val.
-                kp.q.noalias() += rho * kp.C.transpose() * kp.g_val;
-
-                // r += rho * D^T * g_val
-                kp.r.noalias() += rho * kp.D.transpose() * kp.g_val;
+                l.Q.noalias() += rho * l.C.transpose() * l.C;
+                l.R.noalias() += rho * l.D.transpose() * l.D;
+                l.H.noalias() += rho * l.D.transpose() * l.C;
+                l.q.noalias() += rho * l.C.transpose() * iter.g_val;
+                l.r.noalias() += rho * l.D.transpose() * iter.g_val;
             }
 
-            const LinearSolveResult linear_result = linear_solver->solve(
-                traj, N, context_.solve.mu, context_.solve.reg, config.inertia_strategy, config);
+            const LinearSolveResult linear_result
+                = linear_solver->solve(traj, problem_.stages, linearization_, dir_main_, N,
+                    context_.solve.mu, context_.solve.reg, config.inertia_strategy, config);
             record_linear_solver_diagnostics_(linear_result);
             if (!linear_result.ok) {
                 break;
@@ -1798,9 +1690,9 @@ private:
             for (int k = 0; k <= N; ++k) {
                 for (int i = 0; i < NC; ++i) {
                     double s = traj[k].s(i);
-                    double ds = traj[k].ds(i);
+                    double ds = dir_main_[k].ds(i);
                     double lam = traj[k].lam(i);
-                    double dlam = traj[k].dlam(i);
+                    double dlam = dir_main_[k].dlam(i);
                     if (ds < 0) {
                         alpha = std::min(alpha, -config.restoration_alpha * s / ds);
                     }
@@ -1808,20 +1700,19 @@ private:
                         alpha = std::min(alpha, -config.restoration_alpha * lam / dlam);
                     }
 
-                    // For L1/mixed soft constraints, maintain:
-                    // - soft_s > 0
-                    // - w1 + w2*soft_s - lam > 0  (implicit soft-dual)
-                    if (detail::active_l1_soft_constraint<Model>(traj[k], i, config)) {
-                        const double w = traj[k].l1_weight(i);
+                    if (detail::active_l1_soft_constraint<Model>(problem_[k], i, config)) {
+                        const double w = problem_[k].l1_weight(i);
                         const double soft_s = traj[k].soft_s(i);
-                        const double dsoft_s = traj[k].dsoft_s(i);
+                        const double dsoft_s = dir_main_[k].dsoft_s(i);
                         if (dsoft_s < 0) {
                             alpha = std::min(alpha, -config.restoration_alpha * soft_s / dsoft_s);
                         }
 
-                        const double dsoft_dual = detail::l1_soft_dual_direction<Model>(traj[k], i);
+                        const double dsoft_dual
+                            = detail::l1_soft_dual_direction<Model>(dir_main_[k], problem_[k], i);
                         if (dsoft_dual < 0) {
-                            const double gap = detail::l1_soft_dual_gap<Model>(traj[k], i)
+                            const double gap
+                                = detail::l1_soft_dual_gap<Model>(traj[k], problem_[k], i)
                                 - detail::l1_soft_dual_floor(w, config);
                             if (gap <= 0.0) {
                                 alpha = 0.0;
@@ -1839,33 +1730,28 @@ private:
             }
 
             for (int k = 0; k <= N; ++k) {
-                traj[k].x += alpha * traj[k].dx;
+                traj[k].x += alpha * dir_main_[k].dx;
                 if (k < N) {
-                    traj[k].u += alpha * traj[k].du;
+                    traj[k].u += alpha * dir_main_[k].du;
                 } else {
                     traj[k].u.setZero();
                 }
-                traj[k].s += alpha * traj[k].ds;
-                traj[k].lam += alpha * traj[k].dlam;
-                traj[k].soft_s += alpha * traj[k].dsoft_s;
+                traj[k].s += alpha * dir_main_[k].ds;
+                traj[k].lam += alpha * dir_main_[k].dlam;
+                traj[k].soft_s += alpha * dir_main_[k].dsoft_s;
             }
-            success = true; // At least one restoration step was applied
+            success = true;
         }
 
-        // Reset Lagrange Multipliers for the original problem to avoid dual contamination
-        // form the restoration phase (which solves a different problem).
         for (int k = 0; k <= N; ++k) {
             for (int i = 0; i < NC; ++i) {
-                // Ensure s is positive
                 if (traj[k].s(i) < detail::barrier_floor(config)) {
                     traj[k].s(i) = detail::barrier_floor(config);
                 }
 
-                if (detail::active_l1_soft_constraint<Model>(traj[k], i, config)) {
-                    (void)project_l1_soft_pair_to_central_path_(traj[k], i, saved_mu);
+                if (detail::active_l1_soft_constraint<Model>(problem_[k], i, config)) {
+                    (void)project_l1_soft_pair_to_central_path_(traj[k], problem_[k], i, saved_mu);
                 } else {
-                    // Preserve dual info from restoration if valuable, but ensure complementarity
-                    // lower bound.
                     const double lam_min = saved_mu / traj[k].s(i);
                     traj[k].lam(i) = std::max(traj[k].lam(i), lam_min);
                 }
@@ -1889,30 +1775,32 @@ private:
         return restored;
     }
 
-    bool project_l1_soft_pair_to_central_path_(Knot& kp, int i, double mu) const
+    bool project_l1_soft_pair_to_central_path_(
+        IterStage& iter, const ProbStage& prob, int i, double mu) const
     {
         const double barrier_floor
             = std::max(config.min_barrier_slack, std::numeric_limits<double>::epsilon());
-        const double w = kp.l1_weight(i);
+        const double w = prob.l1_weight(i);
         const double soft_dual_floor = detail::l1_soft_dual_floor(w, config);
 
-        if (detail::active_l2_soft_constraint<Model>(kp, i)) {
-            if (kp.s(i) < barrier_floor) {
-                kp.s(i) = barrier_floor;
+        if (detail::active_l2_soft_constraint<Model>(prob, i)) {
+            if (iter.s(i) < barrier_floor) {
+                iter.s(i) = barrier_floor;
             }
-            const double lam_min = mu / kp.s(i);
-            kp.lam(i) = std::max(kp.lam(i), lam_min);
-            kp.soft_s(i) = detail::l1_soft_slack_from_dual<Model>(kp, i, kp.lam(i), mu, config);
+            const double lam_min = mu / iter.s(i);
+            iter.lam(i) = std::max(iter.lam(i), lam_min);
+            iter.soft_s(i)
+                = detail::l1_soft_slack_from_dual<Model>(prob, i, iter.lam(i), mu, config);
 
-            double soft_dual = detail::l1_soft_dual_gap<Model>(kp, i);
+            double soft_dual = detail::l1_soft_dual_gap<Model>(iter, prob, i);
             if (soft_dual < soft_dual_floor) {
-                const double min_soft_s = (kp.lam(i) + soft_dual_floor - w) / kp.l2_weight(i);
-                kp.soft_s(i) = std::max(kp.soft_s(i), min_soft_s);
-                soft_dual = detail::l1_soft_dual_gap<Model>(kp, i);
+                const double min_soft_s = (iter.lam(i) + soft_dual_floor - w) / prob.l2_weight(i);
+                iter.soft_s(i) = std::max(iter.soft_s(i), min_soft_s);
+                soft_dual = detail::l1_soft_dual_gap<Model>(iter, prob, i);
             }
 
-            return MatOps::is_finite_scalar(kp.s(i)) && MatOps::is_finite_scalar(kp.lam(i))
-                && MatOps::is_finite_scalar(kp.soft_s(i)) && kp.s(i) > 0.0 && kp.lam(i) > 0.0
+            return MatOps::is_finite_scalar(iter.s(i)) && MatOps::is_finite_scalar(iter.lam(i))
+                && MatOps::is_finite_scalar(iter.soft_s(i)) && iter.s(i) > 0.0 && iter.lam(i) > 0.0
                 && soft_dual >= soft_dual_floor;
         }
 
@@ -1922,18 +1810,18 @@ private:
         }
 
         const double min_s_for_box = mu / lam_max;
-        if (kp.s(i) < min_s_for_box) {
-            kp.s(i) = min_s_for_box;
+        if (iter.s(i) < min_s_for_box) {
+            iter.s(i) = min_s_for_box;
         }
-        const double lam_min = mu / kp.s(i);
-        kp.lam(i) = std::clamp(kp.lam(i), lam_min, lam_max);
+        const double lam_min = mu / iter.s(i);
+        iter.lam(i) = std::clamp(iter.lam(i), lam_min, lam_max);
 
-        const double soft_dual = std::max(soft_dual_floor, w - kp.lam(i));
-        kp.soft_s(i) = std::max(config.min_barrier_slack, mu / soft_dual);
+        const double soft_dual = std::max(soft_dual_floor, w - iter.lam(i));
+        iter.soft_s(i) = std::max(config.min_barrier_slack, mu / soft_dual);
 
-        return MatOps::is_finite_scalar(kp.s(i)) && MatOps::is_finite_scalar(kp.lam(i))
-            && MatOps::is_finite_scalar(kp.soft_s(i)) && kp.s(i) > 0.0 && kp.lam(i) > 0.0
-            && (w - kp.lam(i)) >= soft_dual_floor;
+        return MatOps::is_finite_scalar(iter.s(i)) && MatOps::is_finite_scalar(iter.lam(i))
+            && MatOps::is_finite_scalar(iter.soft_s(i)) && iter.s(i) > 0.0 && iter.lam(i) > 0.0
+            && (w - iter.lam(i)) >= soft_dual_floor;
     }
 
 public:
@@ -1943,8 +1831,6 @@ public:
             return SolverStatus::INVALID_INPUT;
         }
         SolverStatus loop_exit_status = run_solve_loop_();
-
-        // 3. Postsolve: refresh residuals and produce the final verdict.
         return postsolve(loop_exit_status);
     }
 
@@ -1966,9 +1852,6 @@ private:
         }
 
         rebuild_solver_components_if_dirty_();
-        // Diagnostic line-search trace — fresh per solve. Reserve once at the
-        // configured max iteration count so the hot-path push_back stays
-        // pointer-bump only.
         alpha_log_.clear();
         context_.reset_solve();
         context_.solve.current_iter = 0;
@@ -1981,8 +1864,6 @@ private:
             return false;
         }
 
-        // Give model-update callbacks a chance to refresh references/parameters before
-        // presolve initializes slack and dual variables from model evaluations.
         const ApiStatus callback_status = invoke_model_update_callback_();
         if (callback_status != ApiStatus::OK) {
             context_.info.reset();
@@ -1990,7 +1871,6 @@ private:
             return false;
         }
 
-        // 1. Presolve: prepare data, handle initialization, and reset runtime state.
         presolve();
         return true;
     }
@@ -2010,9 +1890,6 @@ private:
         if (callback_contract_violated_) {
             return ApiStatus::InvalidArgument;
         }
-
-        // This hook updates model data before evaluation. Rebuilding solver components
-        // mid-iteration would mix old and new execution plans.
         if (build_state_.dirty) {
             return ApiStatus::InvalidArgument;
         }
@@ -2073,7 +1950,6 @@ private:
         LoopExitDecision decision;
         const SolverStatus step_stat = step_result.status;
 
-        // Terminal failures stop immediately.
         if (step_stat == SolverStatus::NUMERICAL_ERROR
             || step_stat == SolverStatus::LINEAR_SOLVE_FAILED
             || step_stat == SolverStatus::STEP_TOO_SMALL
@@ -2088,15 +1964,12 @@ private:
             return decision;
         }
 
-        // SQP-RTI mode exits after one non-fatal step; postsolve assigns the final quality.
-        // Fatal direction/search failures above must not be masked as fixed-iteration exits.
         if (detail::TerminationKernel::uses_fixed_iteration_profile(config)) {
             decision.should_exit = true;
             decision.reason = TerminationReason::FIXED_ITERATION;
             return decision;
         }
 
-        // Candidate convergence: exit the loop and let postsolve verify with fresh residuals.
         if (step_stat == SolverStatus::OPTIMAL) {
             decision.should_exit = true;
             decision.status = SolverStatus::OPTIMAL;
@@ -2128,18 +2001,12 @@ private:
             return decision;
         }
 
-        // Objective cost is comparable across μ updates (barrier terms are not part of
-        // KnotPoint::cost). However, if μ is actively decreasing we should not stop purely
-        // on objective stagnation, since IPM may still be progressing by reducing μ.
-        // The intended use is to catch "μ frozen above μ_final" style stalls.
         double current_cost = compute_objective_cost_(trajectory.active());
 
         if (should_stop_for_cost_stagnation_(current_cost, last_cost, last_mu)) {
             if (config.print_level >= PrintLevel::INFO) {
                 MLOG_INFO("Cost Stagnation detected. Stopping early.");
             }
-            // Preserve the termination reason; postsolve can still upgrade to OPTIMAL/FEASIBLE
-            // if fresh residuals justify it.
             decision.should_exit = true;
             decision.status = SolverStatus::INSUFFICIENT_PROGRESS;
             decision.reason = TerminationReason::COST_STAGNATION;
@@ -2178,7 +2045,6 @@ private:
         double last_cost = 1e30;
         double last_mu = context_.solve.mu;
 
-        // 2. Solve loop: numerical iterations.
         for (int iter = 0; iter < config.max_iters; ++iter) {
             timer.start("Total Step");
             IterationResult step_result = execute_solve_iteration_();
@@ -2230,9 +2096,6 @@ private:
         }
         double max_dual_inf = direction.max_dual_inf;
 
-        // Convergence check (primal + dual + true complementarity) using the freshly computed
-        // dual residual.
-        // The final convergence verdict is always made in postsolve() with fresh data.
         if (context_.solve.current_iter > 1 && check_convergence(residuals, max_dual_inf)) {
             result.status = SolverStatus::OPTIMAL;
             return result;
@@ -2250,10 +2113,6 @@ private:
             return result;
         }
 
-        // Do not certify convergence immediately after line search: the accepted
-        // primal trajectory and pre-line-search dual residual belong to different
-        // snapshots. ACCEPTABLE_NMPC may still stop on fresh primal feasibility only;
-        // strict optimality waits for the next iteration or postsolve().
         const SolverStatus acceptable_status = check_acceptable_nmpc_primal_after_accepted_step_();
         if (acceptable_status != SolverStatus::UNSOLVED) {
             result.status = acceptable_status;
@@ -2272,14 +2131,14 @@ private:
         const double previous_mu = context_.solve.mu;
         const double previous_reg = context_.solve.reg;
 
-        // [Enable/Disable Profiling]
         timer.enabled = config.enable_profiling;
         if (line_search) {
             line_search->reset();
         }
 
-        const double next_mu = detail::WarmStartKernel::select_barrier_mu<Model>(config,
-            trajectory.active(), N, previous_mu, can_reuse_primal_dual, active_objective_scale_());
+        const double next_mu
+            = detail::WarmStartKernel::select_barrier_mu<Model>(config, trajectory.active(),
+                problem_.stages, N, previous_mu, can_reuse_primal_dual, active_objective_scale_());
         const double next_reg
             = detail::WarmStartKernel::select_regularization(config, previous_reg);
         context_.reset_algorithmic(next_mu, next_reg);
@@ -2294,45 +2153,46 @@ private:
 
     void refresh_soft_constraint_weights_for_active_()
     {
-        auto& traj = trajectory.active();
         for (int k = 0; k <= N; ++k) {
-            detail::update_soft_constraint_weights<Model>(traj[k]);
-            detail::apply_soft_constraint_weight_scaling<Model>(traj[k], config);
+            detail::refresh_soft_constraint_weights<Model>(
+                problem_[k], problem_.objective_scale, config);
         }
     }
 
-    void rescale_primal_dual_for_new_scaling_(const TrajArray& previous)
+    void rescale_primal_dual_for_new_scaling_(double previous_objective_scale,
+        const std::array<MSVec<double, NC>, MAX_N + 1>& previous_row_scales)
     {
         auto& traj = trajectory.active();
-        const double previous_objective_scale = previous[0].objective_scale;
-        const double current_objective_scale = traj[0].objective_scale;
+        const double current_objective_scale = problem_.objective_scale;
         context_.solve.mu *= current_objective_scale / previous_objective_scale;
 
         for (int k = 0; k <= N; ++k) {
             for (int i = 0; i < NC; ++i) {
-                const double previous_row_scale = previous[k].constraint_row_scale(i);
-                const double current_row_scale = traj[k].constraint_row_scale(i);
+                const double previous_row_scale
+                    = previous_row_scales[static_cast<std::size_t>(k)](i);
+                const double current_row_scale = problem_[k].constraint_row_scale(i);
                 const double primal_scale = current_row_scale / previous_row_scale;
                 const double dual_scale = (current_objective_scale * previous_row_scale)
                     / (previous_objective_scale * current_row_scale);
-                traj[k].s(i) = previous[k].s(i) * primal_scale;
-                traj[k].soft_s(i) = previous[k].soft_s(i) * primal_scale;
-                traj[k].lam(i) = previous[k].lam(i) * dual_scale;
+                traj[k].s(i) *= primal_scale;
+                traj[k].soft_s(i) *= primal_scale;
+                traj[k].lam(i) *= dual_scale;
             }
         }
     }
 
     void evaluate_presolve_model_()
     {
-        trajectory.prepare_candidate();
-        const auto& previous = trajectory.candidate();
-        auto& traj = trajectory.active();
+        const double previous_objective_scale = problem_.objective_scale;
+        std::array<MSVec<double, NC>, MAX_N + 1> previous_row_scales;
         for (int k = 0; k <= N; ++k) {
-            double current_dt = (k < N) ? dt_traj[k] : 0.0;
-            detail::evaluate_model_stage<Model>(traj[k], config, current_dt, k == N, true);
+            previous_row_scales[static_cast<std::size_t>(k)] = problem_[k].constraint_row_scale;
         }
-        detail::normalize_trajectory_objective_scaling<Model>(traj, N, config);
-        rescale_primal_dual_for_new_scaling_(previous);
+
+        auto& traj = trajectory.active();
+        detail::evaluate_trajectory_and_refresh_scaling<Model>(
+            traj, problem_, linearization_, N, config, true);
+        rescale_primal_dual_for_new_scaling_(previous_objective_scale, previous_row_scales);
         scaling_transition_pending_ = false;
     }
 
@@ -2345,7 +2205,7 @@ private:
         for (int k = 0; k <= N; ++k) {
             for (int i = 0; i < NC; ++i) {
                 detail::InitializationKernel::initialize_constraint_primal_dual<Model>(
-                    traj[k], i, context_.solve.mu, config);
+                    traj[k], problem_[k], i, context_.solve.mu, config, problem_.objective_scale);
             }
         }
     }
@@ -2380,36 +2240,37 @@ private:
         residuals.barrier_mu = context_.solve.mu;
         const double mu_eval = residuals.barrier_mu;
         residuals.max_dual_inf = std::numeric_limits<double>::infinity();
-        const double objective_scale = traj[0].objective_scale;
 
-        for (int k = 0; k <= N; ++k) {
-            double current_dt = (k < N) ? dt_traj[k] : 0.0;
+        detail::evaluate_trajectory_and_refresh_scaling<Model>(
+            traj, problem_, linearization_, N, config, false);
 
-            detail::evaluate_model_stage<Model>(traj[k], config, current_dt, k == N);
+        if (!MatOps::is_finite_scalar(problem_.objective_scale)) {
+            residuals.residuals_ok = false;
+            return residuals;
         }
-        detail::apply_trajectory_objective_scale<Model>(traj, N, config, objective_scale);
 
         for (int k = 0; k <= N; ++k) {
-            // 2. Check model and primal-dual data used by postsolve metrics.
-            if (!MatOps::is_finite_scalar(traj[k].cost)
-                || !MatOps::is_finite_scalar(traj[k].cost_unscaled)
-                || !MatOps::is_finite_scalar(traj[k].objective_scale)
-                || !MatOps::all_finite(traj[k].f_resid) || !MatOps::all_finite(traj[k].g_val)
-                || !MatOps::all_finite(traj[k].g_true) || !MatOps::all_finite(traj[k].g_unscaled)
-                || !MatOps::all_finite(traj[k].s) || !MatOps::all_finite(traj[k].lam)
-                || !MatOps::all_finite(traj[k].soft_s) || !MatOps::all_finite(traj[k].q)
-                || !MatOps::all_finite(traj[k].r) || !MatOps::all_finite(traj[k].Q)
-                || !MatOps::all_finite(traj[k].R) || !MatOps::all_finite(traj[k].H)
-                || !MatOps::all_finite(traj[k].A) || !MatOps::all_finite(traj[k].B)
-                || !MatOps::all_finite(traj[k].C) || !MatOps::all_finite(traj[k].D)) {
+            const auto& iter = traj[k];
+            const auto& prob = problem_[k];
+            const auto& lin = linearization_[k];
+            if (!MatOps::is_finite_scalar(iter.cost)
+                || !MatOps::is_finite_scalar(iter.cost_unscaled)
+                || !MatOps::all_finite(iter.f_resid) || !MatOps::all_finite(iter.g_val)
+                || !MatOps::all_finite(iter.g_true) || !MatOps::all_finite(iter.g_unscaled)
+                || !MatOps::all_finite(iter.s) || !MatOps::all_finite(iter.lam)
+                || !MatOps::all_finite(iter.soft_s)
+                || !MatOps::all_finite(prob.constraint_row_scale) || !MatOps::all_finite(lin.q)
+                || !MatOps::all_finite(lin.r) || !MatOps::all_finite(lin.Q)
+                || !MatOps::all_finite(lin.R) || !MatOps::all_finite(lin.H)
+                || !MatOps::all_finite(lin.A) || !MatOps::all_finite(lin.B)
+                || !MatOps::all_finite(lin.C) || !MatOps::all_finite(lin.D)) {
                 residuals.residuals_ok = false;
                 return residuals;
             }
 
-            // 3. Barrier complementarity (including L1-soft secondary pair).
             for (int i = 0; i < NC; ++i) {
-                double comp = std::abs(traj[k].s(i) * traj[k].lam(i) - mu_eval);
-                const double gap = traj[k].s(i) * traj[k].lam(i);
+                double comp = std::abs(iter.s(i) * iter.lam(i) - mu_eval);
+                const double gap = iter.s(i) * iter.lam(i);
                 if (comp > residuals.max_barrier_complementarity_residual) {
                     residuals.max_barrier_complementarity_residual = comp;
                 }
@@ -2417,9 +2278,9 @@ private:
                     residuals.max_complementarity_gap = std::abs(gap);
                 }
 
-                if (detail::active_l1_soft_constraint<Model>(traj[k], i, config)) {
-                    const double soft_s = traj[k].soft_s(i);
-                    const double soft_dual = detail::l1_soft_dual_gap<Model>(traj[k], i);
+                if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
+                    const double soft_s = iter.soft_s(i);
+                    const double soft_dual = detail::l1_soft_dual_gap<Model>(iter, prob, i);
                     const double soft_gap = soft_s * soft_dual;
                     double comp_soft = std::abs(soft_s * soft_dual - mu_eval);
                     if (comp_soft > residuals.max_barrier_complementarity_residual) {
@@ -2497,8 +2358,6 @@ private:
             return SolverStatus::MAX_ITER;
         case SolverStatus::OPTIMAL:
         case SolverStatus::FEASIBLE:
-            // A success-like loop verdict contradicted by fresh primal residuals means the
-            // returned iterate is infeasible. This is not used for plain budget exhaustion.
             return SolverStatus::INFEASIBLE;
         case SolverStatus::INFEASIBLE:
         case SolverStatus::LINEAR_SOLVE_FAILED:
@@ -2528,8 +2387,6 @@ private:
                 MLOG_INFO("Step size became too small.");
             }
         }
-        // Always refresh residuals before the final verdict. This keeps loop-level shortcuts,
-        // stagnation exits, and max-iteration exits from returning stale status.
         auto& traj = trajectory.active();
         PostsolveResiduals residuals = refresh_postsolve_residuals_(traj);
         if (!residuals.residuals_ok) {
@@ -2576,28 +2433,20 @@ private:
     }
 
 private:
-    // Slack reset kernel, extracted from step() so unit tests can exercise it
-    // without running the full line-search / linear-solve pipeline.
-    // For every knot/constraint with s(i) < |g_val(i)| + sqrt(mu), raise s to
-    // that floor and pull the matching dual onto the central path. The L1
-    // soft-constraint coupling (lam <= w and soft_s = mu/(w-lam)) is preserved.
     void apply_slack_reset_(TrajArray& traj)
     {
         for (int k = 0; k <= N; ++k) {
-            auto& kp = traj[k];
+            auto& iter = traj[k];
+            const auto& prob = problem_[k];
             for (int i = 0; i < NC; ++i) {
-                double min_s = std::abs(kp.g_val(i)) + std::sqrt(context_.solve.mu);
-                if (kp.s(i) < min_s) {
-                    kp.s(i) = min_s;
-                    // Pull the dual onto the central path at the CURRENT barrier
-                    // parameter mu. Using config.mu_init here would pump lam up
-                    // to the initial barrier scale after mu has already decayed,
-                    // breaking KKT complementarity (|s*lam - mu| ~ mu_init).
-                    kp.lam(i) = std::max(kp.lam(i), context_.solve.mu / kp.s(i));
+                double min_s = std::abs(iter.g_val(i)) + std::sqrt(context_.solve.mu);
+                if (iter.s(i) < min_s) {
+                    iter.s(i) = min_s;
+                    iter.lam(i) = std::max(iter.lam(i), context_.solve.mu / iter.s(i));
 
-                    // For L1/mixed soft constraints, also keep the implicit soft-dual feasible.
-                    if (detail::active_l1_soft_constraint<Model>(kp, i, config)) {
-                        (void)project_l1_soft_pair_to_central_path_(kp, i, context_.solve.mu);
+                    if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
+                        (void)project_l1_soft_pair_to_central_path_(
+                            iter, prob, i, context_.solve.mu);
                     }
                 }
             }
@@ -2615,34 +2464,30 @@ private:
         }
     }
 
-    // helper function: calculate the maximum constraint violation of the current trajectory
-    // Includes both inequality constraint residuals AND dynamics defects (multiple shooting).
     double compute_max_violation(const TrajArray& traj) const
     {
         double max_viol = 0.0;
         for (int k = 0; k <= N; ++k) {
-            const auto& kp = traj[k];
+            const auto& iter = traj[k];
+            const auto& prob = problem_[k];
 
-            // 1. Inequality constraint violation
             for (int i = 0; i < NC; ++i) {
                 double viol = 0.0;
-
-                const double g_true = detail::true_constraint_value<Model>(kp, i);
-                if (detail::hard_constraint_row<Model>(i)) { // Hard
-                    viol = std::abs(g_true + kp.s(i));
-                } else if (detail::active_l1_soft_constraint<Model>(kp, i, config)) { // L1
-                    viol = std::abs(g_true + kp.s(i) - kp.soft_s(i));
-                } else { // L2
-                    const double w = detail::effective_l2_soft_weight<Model>(kp, i, config);
-                    viol = std::abs(g_true + kp.s(i) - kp.lam(i) / w);
+                const double g_true = detail::true_constraint_value<Model>(iter, i);
+                if (detail::hard_constraint_row<Model>(i)) {
+                    viol = std::abs(g_true + iter.s(i));
+                } else if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
+                    viol = std::abs(g_true + iter.s(i) - iter.soft_s(i));
+                } else {
+                    const double w = detail::effective_l2_soft_weight<Model>(prob, i, config);
+                    viol = std::abs(g_true + iter.s(i) - iter.lam(i) / w);
                 }
                 accumulate_max_violation_(viol, max_viol);
             }
 
-            // 2. Dynamics defect (multiple shooting): x_{k+1} - f(x_k, u_k)
             if (k < N) {
                 for (int j = 0; j < NX; ++j) {
-                    double defect = std::abs(traj[k + 1].x(j) - kp.f_resid(j));
+                    double defect = std::abs(traj[k + 1].x(j) - iter.f_resid(j));
                     accumulate_max_violation_(defect, max_viol);
                 }
             }
@@ -2658,28 +2503,29 @@ private:
 
         double max_viol = 0.0;
         for (int k = 0; k <= N; ++k) {
-            const auto& kp = traj[k];
+            const auto& iter = traj[k];
+            const auto& prob = problem_[k];
 
             for (int i = 0; i < NC; ++i) {
-                const double scale = detail::active_constraint_row_scale(kp, config, i);
+                const double scale = detail::active_constraint_row_scale(prob, config, i);
                 const double inv_scale = (scale != 0.0) ? (1.0 / scale) : 1.0;
 
-                const double g_raw = detail::unscaled_true_constraint_value<Model>(kp, i, config);
+                const double g_raw = detail::unscaled_true_constraint_value<Model>(iter, i, config);
                 double viol = 0.0;
                 if (detail::hard_constraint_row<Model>(i)) {
-                    viol = std::abs(g_raw + kp.s(i) * inv_scale);
-                } else if (detail::active_l1_soft_constraint<Model>(kp, i, config)) {
-                    viol = std::abs(g_raw + kp.s(i) * inv_scale - kp.soft_s(i) * inv_scale);
+                    viol = std::abs(g_raw + iter.s(i) * inv_scale);
+                } else if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
+                    viol = std::abs(g_raw + iter.s(i) * inv_scale - iter.soft_s(i) * inv_scale);
                 } else {
-                    const double w = detail::effective_l2_soft_weight<Model>(kp, i, config);
-                    viol = std::abs(g_raw + (kp.s(i) - kp.lam(i) / w) * inv_scale);
+                    const double w = detail::effective_l2_soft_weight<Model>(prob, i, config);
+                    viol = std::abs(g_raw + (iter.s(i) - iter.lam(i) / w) * inv_scale);
                 }
                 accumulate_max_violation_(viol, max_viol);
             }
 
             if (k < N) {
                 for (int j = 0; j < NX; ++j) {
-                    double defect = std::abs(traj[k + 1].x(j) - kp.f_resid(j));
+                    double defect = std::abs(traj[k + 1].x(j) - iter.f_resid(j));
                     accumulate_max_violation_(defect, max_viol);
                 }
             }
@@ -2741,7 +2587,7 @@ private:
         }
 
         if (!linear_solver) {
-            linear_solver = std::make_unique<RiccatiSolver<TrajArray, Model>>();
+            linear_solver = std::make_unique<RiccatiSolver<Model, MAX_N>>();
         }
 
         if (!no_line_search_) {
@@ -2781,15 +2627,12 @@ private:
     }
 
     // Components
-    // Pass Model type to RiccatiSolver for static constraint info access
-    std::unique_ptr<RiccatiSolver<TrajArray, Model>> linear_solver;
+    std::unique_ptr<RiccatiSolver<Model, MAX_N>> linear_solver;
     std::unique_ptr<NoLineSearch<Model, MAX_N>> no_line_search_;
     std::unique_ptr<MeritLineSearch<Model, MAX_N>> merit_line_search_;
     std::unique_ptr<FilterLineSearch<Model, MAX_N>> filter_line_search_;
     LineSearchStrategy<Model, MAX_N>* line_search = nullptr;
 
-    // Per-solve line-search α trace (cleared at solve() entry, appended after
-    // each step's line search). Purely diagnostic — not captured by snapshots.
     std::vector<double> alpha_log_;
 
     ModelUpdateCallback model_update_callback_ = nullptr;
@@ -2800,14 +2643,20 @@ private:
 
     SolverContext context_;
 
+    // Four orthogonal zero-malloc buffers
     TrajectoryType trajectory;
+    ProblemDataType problem_;
+    LinArray linearization_ {};
+    DirArray dir_main_ {};
+    DirArray dir_aff_ {};
+    DirArray dir_soc_ {};
 
     int N;
-    std::array<double, MAX_N> dt_traj;
 
     SolverTimer timer;
 
     SolverConfig config;
     SolverBuildState build_state_;
 };
-}
+
+} // namespace minisolver

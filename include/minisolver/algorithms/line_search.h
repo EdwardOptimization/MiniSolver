@@ -22,105 +22,109 @@ public:
     static const int NC = Model::NC;
     static const int NP = Model::NP;
 
-    using TrajectoryType = Trajectory<KnotPoint<double, NX, NU, NC, NP>, MAX_N>;
+    using IterStage = StageIterate<double, NX, NU, NC>;
+    using ProbStage = StageProblemData<double, NC, NP>;
+    using LinStage = StageLinearization<double, NX, NU, NC>;
+    using DirStage = StageDirection<double, NX, NU, NC>;
+
+    using TrajectoryType = Trajectory<IterStage, MAX_N>;
     using TrajArray = typename TrajectoryType::TrajArray;
+    using ProblemDataType = ProblemData<double, NC, NP, MAX_N>;
+    using ProbArray = typename ProblemDataType::StageArray;
+    using LinArray = std::array<LinStage, MAX_N + 1>;
+    using DirArray = std::array<DirStage, MAX_N + 1>;
+    using LinearSolverType = LinearSolver<NX, NU, NC, NP, MAX_N>;
 
     virtual ~LineSearchStrategy() = default;
 
-    virtual LineSearchResult search(TrajectoryType& trajectory,
-        LinearSolver<TrajArray>& linear_solver, const std::array<double, MAX_N>& dt_traj, double mu,
-        double reg, const SolverConfig& config)
+    virtual LineSearchResult search(TrajectoryType& trajectory, ProblemDataType& problem,
+        const LinArray& active_lin, const DirArray& dir, LinearSolverType& linear_solver,
+        DirArray& dir_soc, double mu, double reg, const SolverConfig& config)
         = 0;
 
     virtual void reset() { }
 
-    // IPOPT §3.1: when μ decreases, filter / merit history built under the old μ
-    // is no longer comparable (φ contains -μΣlog(s)). The solver calls this hook
-    // at every μ-decrease — default is a no-op so strategies that don't care
-    // (e.g. NoLineSearch) need no override.
     virtual void on_barrier_update() { }
+
+protected:
+    static void evaluate_trial_stage_(IterStage& trial_stage, const ProbStage& prob_stage,
+        double objective_scale, double current_dt, bool is_terminal, const SolverConfig& config)
+    {
+        LinStage scratch_lin;
+        detail::evaluate_model_stage_raw<Model>(
+            trial_stage, prob_stage, config, current_dt, scratch_lin, is_terminal);
+        detail::apply_stage_value_scaling(trial_stage, prob_stage, objective_scale, config);
+    }
+
+    static void build_trial_trajectory_(TrajArray& trial, const TrajArray& active,
+        const DirArray& dir, const ProblemDataType& problem, int N, double alpha,
+        const SolverConfig& config)
+    {
+        if (!config.enable_line_search_rollout) {
+            for (int k = 0; k <= N; ++k) {
+                trial[k].x = active[k].x + alpha * dir[k].dx;
+                if (k < N) {
+                    trial[k].u = active[k].u + alpha * dir[k].du;
+                } else {
+                    trial[k].u.setZero();
+                }
+                trial[k].s = active[k].s + alpha * dir[k].ds;
+                trial[k].lam = active[k].lam + alpha * dir[k].dlam;
+                trial[k].soft_s = active[k].soft_s + alpha * dir[k].dsoft_s;
+
+                const double current_dt = (k < N) ? problem.dt[static_cast<std::size_t>(k)] : 0.0;
+                evaluate_trial_stage_(
+                    trial[k], problem[k], problem.objective_scale, current_dt, k == N, config);
+            }
+        } else {
+            trial[0].x = active[0].x;
+            for (int k = 0; k <= N; ++k) {
+                if (k < N) {
+                    trial[k].u = active[k].u + alpha * dir[k].du;
+                } else {
+                    trial[k].u.setZero();
+                }
+                trial[k].s = active[k].s + alpha * dir[k].ds;
+                trial[k].lam = active[k].lam + alpha * dir[k].dlam;
+                trial[k].soft_s = active[k].soft_s + alpha * dir[k].dsoft_s;
+
+                const double current_dt = (k < N) ? problem.dt[static_cast<std::size_t>(k)] : 0.0;
+                evaluate_trial_stage_(
+                    trial[k], problem[k], problem.objective_scale, current_dt, k == N, config);
+                if (k < N) {
+                    trial[k + 1].x = trial[k].f_resid;
+                }
+            }
+        }
+    }
 };
 
 // --- No Line Search (Full Step / Fraction-to-Boundary Only) ---
-// This is a common real-time NMPC setting: avoid backtracking and accept the step directly.
 template <typename Model, int MAX_N> class NoLineSearch : public LineSearchStrategy<Model, MAX_N> {
     using Base = LineSearchStrategy<Model, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::LinArray;
+    using typename Base::LinearSolverType;
+    using typename Base::ProblemDataType;
     using typename Base::TrajArray;
     using typename Base::TrajectoryType;
 
 public:
-    LineSearchResult search(TrajectoryType& trajectory, LinearSolver<TrajArray>& /*linear_solver*/,
-        const std::array<double, MAX_N>& dt_traj, double /*mu*/, double /*reg*/,
-        const SolverConfig& config) override
+    LineSearchResult search(TrajectoryType& trajectory, ProblemDataType& problem,
+        const LinArray& /*active_lin*/, const DirArray& dir, LinearSolverType& /*linear_solver*/,
+        DirArray& /*dir_soc*/, double /*mu*/, double /*reg*/, const SolverConfig& config) override
     {
         const int N = trajectory.N;
         const auto& active = trajectory.active();
 
-        // Keep s/lam (and soft vars for L1) inside the interior.
-        const double alpha = fraction_to_boundary_rule<TrajArray, Model>(
-            active, N, config.line_search_tau, config);
+        const double alpha = fraction_to_boundary_rule<Model>(
+            active, problem.stages, dir, N, config.line_search_tau, config);
         if (alpha <= 1e-8) {
             return LineSearchResult(0.0);
         }
 
-        trajectory.prepare_candidate();
-        auto& candidate = trajectory.candidate();
-
-        if (!config.enable_line_search_rollout) {
-            // Multiple-shooting style trial point: x/u moved by linear step.
-            for (int k = 0; k <= N; ++k) {
-                candidate[k].x = active[k].x + active[k].dx * alpha;
-                if (k < N) {
-                    candidate[k].u = active[k].u + active[k].du * alpha;
-                } else {
-                    candidate[k].u.setZero();
-                }
-                candidate[k].s = active[k].s + active[k].ds * alpha;
-                candidate[k].lam = active[k].lam + active[k].dlam * alpha;
-                candidate[k].soft_s = active[k].soft_s + active[k].dsoft_s * alpha;
-                candidate[k].p = active[k].p;
-            }
-        } else {
-            // Dynamics-projection heuristic, not the canonical multiple-shooting
-            // line-search point z + alpha*dz:
-            // - keep x0 fixed;
-            // - apply the multiple-shooting step to u/s/lam/soft_s;
-            // - re-integrate states to reduce dynamics defects.
-            // This is also not an iLQR/DDP rollout: it does not apply
-            // u + alpha*k + K*(x_rollout - x_nominal).
-            candidate[0].x = active[0].x;
-            for (int k = 0; k <= N; ++k) {
-                if (k < N) {
-                    candidate[k].u = active[k].u + active[k].du * alpha;
-                } else {
-                    candidate[k].u.setZero();
-                }
-                candidate[k].s = active[k].s + active[k].ds * alpha;
-                candidate[k].lam = active[k].lam + active[k].dlam * alpha;
-                candidate[k].soft_s = active[k].soft_s + active[k].dsoft_s * alpha;
-                candidate[k].p = active[k].p;
-
-                const double current_dt = (k < N) ? dt_traj[static_cast<size_t>(k)] : 0.0;
-                detail::evaluate_model_stage<Model>(candidate[k], config, current_dt, k == N);
-                if (k < N) {
-                    candidate[k + 1].x = candidate[k].f_resid;
-                }
-            }
-        }
-
-        // Important: keep the swapped-in iterate internally consistent.
-        // prepare_candidate() only copies KnotState (including cached cost/g_val/f_resid from the
-        // old iterate). Refresh them once at the accepted point so logging/heuristics and defect
-        // metrics reflect the new (x,u,...) rather than stale values.
-        if (!config.enable_line_search_rollout) {
-            for (int k = 0; k <= N; ++k) {
-                const double current_dt = (k < N) ? dt_traj[static_cast<size_t>(k)] : 0.0;
-                detail::evaluate_model_stage<Model>(candidate[k], config, current_dt, k == N);
-            }
-        }
-        detail::apply_trajectory_objective_scale<Model>(
-            candidate, N, config, active[0].objective_scale);
-
+        auto& trial = trajectory.trial();
+        Base::build_trial_trajectory_(trial, active, dir, problem, N, alpha, config);
         trajectory.swap();
         return LineSearchResult(alpha);
     }
@@ -130,6 +134,13 @@ public:
 template <typename Model, int MAX_N>
 class MeritLineSearch : public LineSearchStrategy<Model, MAX_N> {
     using Base = LineSearchStrategy<Model, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::DirStage;
+    using typename Base::LinArray;
+    using typename Base::LinearSolverType;
+    using typename Base::LinStage;
+    using typename Base::ProbArray;
+    using typename Base::ProblemDataType;
     using typename Base::TrajArray;
     using typename Base::TrajectoryType;
 
@@ -146,83 +157,88 @@ class MeritLineSearch : public LineSearchStrategy<Model, MAX_N> {
         return 0.0;
     }
 
-    double constraint_direction(const typename TrajArray::value_type& kp, int i) const
+    double constraint_direction(const LinStage& lin, const DirStage& dir, int i) const
     {
-        double direction = kp.ds(i);
+        double direction = dir.ds(i);
         for (int j = 0; j < Model::NX; ++j) {
-            direction += kp.C(i, j) * kp.dx(j);
+            direction += lin.C(i, j) * dir.dx(j);
         }
         for (int j = 0; j < Model::NU; ++j) {
-            direction += kp.D(i, j) * kp.du(j);
+            direction += lin.D(i, j) * dir.du(j);
         }
         return direction;
     }
 
-    double compute_merit_directional_derivative(
-        const TrajArray& t, int N, double mu, const SolverConfig& config) const
+    double compute_merit_directional_derivative(const TrajArray& t, const ProbArray& prob_stages,
+        const LinArray& lin, const DirArray& dir, int N, double mu,
+        const SolverConfig& config) const
     {
         double dphi = 0.0;
-        const int NC = Model::NC;
-        const int NX = Model::NX;
-        const int NU = Model::NU;
+        constexpr int NC = Model::NC;
+        constexpr int NX = Model::NX;
+        constexpr int NU = Model::NU;
 
         for (int k = 0; k <= N; ++k) {
-            const auto& kp = t[k];
+            const auto& iter = t[k];
+            const auto& prob = prob_stages[k];
+            const auto& l = lin[k];
+            const auto& step = dir[k];
 
             for (int j = 0; j < NX; ++j) {
-                dphi += kp.q(j) * kp.dx(j);
+                dphi += l.q(j) * step.dx(j);
             }
             if (k < N) {
                 for (int j = 0; j < NU; ++j) {
-                    dphi += kp.r(j) * kp.du(j);
+                    dphi += l.r(j) * step.du(j);
                 }
             }
 
             for (int i = 0; i < NC; ++i) {
-                if (kp.s(i) > config.min_barrier_slack) {
-                    dphi -= mu * kp.ds(i) / kp.s(i);
+                if (iter.s(i) > config.min_barrier_slack) {
+                    dphi -= mu * step.ds(i) / iter.s(i);
                 }
 
-                const double g_dir = constraint_direction(kp, i);
-                const double g_true = detail::true_constraint_value<Model>(kp, i);
+                const double g_dir = constraint_direction(l, step, i);
+                const double g_true = detail::true_constraint_value<Model>(iter, i);
 
                 if (detail::hard_constraint_row<Model>(i)) {
-                    const double residual = g_true + kp.s(i);
+                    const double residual = g_true + iter.s(i);
                     dphi += merit_nu * abs_directional_derivative(residual, g_dir);
-                } else if (detail::active_l1_soft_constraint<Model>(kp, i, config)) {
-                    const double w = kp.l1_weight(i);
-                    if (kp.soft_s(i) > config.min_barrier_slack) {
-                        dphi -= mu * kp.dsoft_s(i) / kp.soft_s(i);
+                } else if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
+                    const double w = prob.l1_weight(i);
+                    if (iter.soft_s(i) > config.min_barrier_slack) {
+                        dphi -= mu * step.dsoft_s(i) / iter.soft_s(i);
                     }
-                    const double soft_dual = detail::l1_soft_dual_gap<Model>(kp, i);
+                    const double soft_dual = detail::l1_soft_dual_gap<Model>(iter, prob, i);
                     if (soft_dual > detail::l1_soft_dual_floor(w, config)) {
-                        dphi -= mu * detail::l1_soft_dual_direction<Model>(kp, i) / soft_dual;
+                        dphi -= mu * detail::l1_soft_dual_direction<Model>(step, prob, i)
+                            / soft_dual;
                     }
-                    dphi += detail::l1_soft_penalty_direction<Model>(kp, i);
+                    dphi += detail::l1_soft_penalty_direction<Model>(iter, step, prob, i);
 
-                    const double residual = g_true + kp.s(i) - kp.soft_s(i);
-                    const double residual_dir = g_dir - kp.dsoft_s(i);
+                    const double residual = g_true + iter.s(i) - iter.soft_s(i);
+                    const double residual_dir = g_dir - step.dsoft_s(i);
                     dphi += merit_nu * abs_directional_derivative(residual, residual_dir);
                 } else {
-                    const double w = detail::effective_l2_soft_weight<Model>(kp, i, config);
-                    const double penalty_residual = g_true + kp.s(i);
+                    const double w = detail::effective_l2_soft_weight<Model>(prob, i, config);
+                    const double penalty_residual = g_true + iter.s(i);
                     dphi += w * penalty_residual * g_dir;
 
-                    const double residual = g_true + kp.s(i) - kp.lam(i) / w;
-                    const double residual_dir = g_dir - kp.dlam(i) / w;
+                    const double residual = g_true + iter.s(i) - iter.lam(i) / w;
+                    const double residual_dir = g_dir - step.dlam(i) / w;
                     dphi += merit_nu * abs_directional_derivative(residual, residual_dir);
                 }
             }
 
             if (k < N) {
                 for (int row = 0; row < NX; ++row) {
-                    double defect = t[k + 1].x(row) - kp.f_resid(row);
-                    double defect_dir = t[k + 1].dx(row);
+                    double defect = t[k + 1].x(row) - iter.f_resid(row);
+                    double defect_dir = dir[k + 1].dx(row);
                     for (int col = 0; col < NX; ++col) {
-                        defect_dir -= kp.A(row, col) * kp.dx(col);
+                        defect_dir -= l.A(row, col) * step.dx(col);
                     }
                     for (int col = 0; col < NU; ++col) {
-                        defect_dir -= kp.B(row, col) * kp.du(col);
+                        defect_dir -= l.B(row, col) * step.du(col);
                     }
                     dphi += merit_nu * abs_directional_derivative(defect, defect_dir);
                 }
@@ -232,20 +248,21 @@ class MeritLineSearch : public LineSearchStrategy<Model, MAX_N> {
         return dphi;
     }
 
-    double compute_merit(const TrajArray& t, int N, double mu, const SolverConfig& config)
+    double compute_merit(const TrajArray& t, const ProbArray& prob_stages, int N, double mu,
+        const SolverConfig& config)
     {
         double total_merit = 0.0;
-        const int NC = Model::NC;
-        const int NX = Model::NX;
+        constexpr int NC = Model::NC;
+        constexpr int NX = Model::NX;
 
         for (int k = 0; k <= N; ++k) {
-            const auto& kp = t[k];
-            total_merit += kp.cost;
+            const auto& iter = t[k];
+            const auto& prob = prob_stages[k];
+            total_merit += iter.cost;
 
-            // Barrier & Soft Constraint Penalty Calculation
             for (int i = 0; i < NC; ++i) {
-                if (kp.s(i) > config.min_barrier_slack) {
-                    total_merit -= mu * std::log(kp.s(i));
+                if (iter.s(i) > config.min_barrier_slack) {
+                    total_merit -= mu * std::log(iter.s(i));
                 } else {
                     total_merit += config.barrier_inf_cost;
                 }
@@ -254,57 +271,47 @@ class MeritLineSearch : public LineSearchStrategy<Model, MAX_N> {
                     continue;
                 }
 
-                // L1 Soft Constraint: Dual Barrier + Linear Penalty
-                if (detail::active_l1_soft_constraint<Model>(kp, i, config)) {
-                    const double w = kp.l1_weight(i);
-                    // 1. Barrier terms
-                    if (kp.soft_s(i) > config.min_barrier_slack) {
-                        total_merit -= mu * std::log(kp.soft_s(i));
+                if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
+                    const double w = prob.l1_weight(i);
+                    if (iter.soft_s(i) > config.min_barrier_slack) {
+                        total_merit -= mu * std::log(iter.soft_s(i));
                     } else {
                         total_merit += config.barrier_inf_cost;
                     }
 
-                    const double soft_dual = detail::l1_soft_dual_gap<Model>(kp, i);
+                    const double soft_dual = detail::l1_soft_dual_gap<Model>(iter, prob, i);
                     if (soft_dual > detail::l1_soft_dual_floor(w, config)) {
                         total_merit -= mu * std::log(soft_dual);
                     } else {
                         total_merit += config.barrier_inf_cost;
                     }
 
-                    // 2. L1 linear penalty plus same-row L2 quadratic penalty, if present.
-                    total_merit += detail::l1_soft_penalty_value<Model>(kp, i);
-                }
-
-                // L2 Soft Constraint: Quadratic Penalty
-                else {
-                    const double w = detail::effective_l2_soft_weight<Model>(kp, i, config);
-                    // L2 Quadratic Penalty: 0.5 * w * (g + s)^2
-                    double viol = detail::true_constraint_value<Model>(kp, i) + kp.s(i);
+                    total_merit += detail::l1_soft_penalty_value<Model>(iter, prob, i);
+                } else {
+                    const double w = detail::effective_l2_soft_weight<Model>(prob, i, config);
+                    double viol = detail::true_constraint_value<Model>(iter, i) + iter.s(i);
                     total_merit += 0.5 * w * viol * viol;
                 }
             }
 
-            // Inequality Violation
             for (int i = 0; i < NC; ++i) {
                 if (detail::hard_constraint_row<Model>(i)) {
                     total_merit += merit_nu
-                        * std::abs(detail::true_constraint_value<Model>(kp, i) + kp.s(i));
-                } else if (detail::active_l1_soft_constraint<Model>(kp, i, config)) {
+                        * std::abs(detail::true_constraint_value<Model>(iter, i) + iter.s(i));
+                } else if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
                     total_merit += merit_nu
-                        * std::abs(
-                            detail::true_constraint_value<Model>(kp, i) + kp.s(i) - kp.soft_s(i));
+                        * std::abs(detail::true_constraint_value<Model>(iter, i) + iter.s(i)
+                            - iter.soft_s(i));
                 } else {
-                    const double w = detail::effective_l2_soft_weight<Model>(kp, i, config);
+                    const double w = detail::effective_l2_soft_weight<Model>(prob, i, config);
                     total_merit += merit_nu
-                        * std::abs(
-                            detail::true_constraint_value<Model>(kp, i) + kp.s(i) - kp.lam(i) / w);
+                        * std::abs(detail::true_constraint_value<Model>(iter, i) + iter.s(i)
+                            - iter.lam(i) / w);
                 }
             }
 
-            // Dynamic Defect Violation (Multiple Shooting)
             if (k < N) {
-                MSVec<double, NX> defect = t[k + 1].x - kp.f_resid;
-                // L1 Norm of defect
+                MSVec<double, NX> defect = t[k + 1].x - iter.f_resid;
                 for (int j = 0; j < NX; ++j) {
                     total_merit += merit_nu * std::abs(defect(j));
                 }
@@ -313,77 +320,20 @@ class MeritLineSearch : public LineSearchStrategy<Model, MAX_N> {
         return total_merit;
     }
 
-    void build_trial(TrajArray& candidate, const TrajArray& active,
-        const std::array<double, MAX_N>& dt_traj, int N, double alpha, const SolverConfig& config)
-    {
-        if (!config.enable_line_search_rollout) {
-            // Multiple-shooting style trial point: x/u moved by linear step.
-            for (int k = 0; k <= N; ++k) {
-                candidate[k].x = active[k].x + alpha * active[k].dx;
-                if (k < N) {
-                    candidate[k].u = active[k].u + alpha * active[k].du;
-                } else {
-                    candidate[k].u.setZero();
-                }
-                candidate[k].s = active[k].s + alpha * active[k].ds;
-                candidate[k].lam = active[k].lam + alpha * active[k].dlam;
-                candidate[k].soft_s = active[k].soft_s + alpha * active[k].dsoft_s;
-                candidate[k].p = active[k].p;
-
-                double current_dt = (k < N) ? dt_traj[k] : 0.0;
-                detail::evaluate_model_stage<Model>(candidate[k], config, current_dt, k == N);
-            }
-        } else {
-            // Dynamics-projection heuristic, not the canonical multiple-shooting
-            // line-search point z + alpha*dz:
-            // - keep x0 fixed;
-            // - apply the multiple-shooting step to u/s/lam/soft_s;
-            // - re-integrate states to reduce dynamics defects.
-            // This is also not an iLQR/DDP rollout: it does not apply
-            // u + alpha*k + K*(x_rollout - x_nominal).
-            candidate[0].x = active[0].x;
-            for (int k = 0; k <= N; ++k) {
-                if (k < N) {
-                    candidate[k].u = active[k].u + alpha * active[k].du;
-                } else {
-                    candidate[k].u.setZero();
-                }
-                candidate[k].s = active[k].s + alpha * active[k].ds;
-                candidate[k].lam = active[k].lam + alpha * active[k].dlam;
-                candidate[k].soft_s = active[k].soft_s + alpha * active[k].dsoft_s;
-                candidate[k].p = active[k].p;
-
-                double current_dt = (k < N) ? dt_traj[k] : 0.0;
-                detail::evaluate_model_stage<Model>(candidate[k], config, current_dt, k == N);
-                if (k < N) {
-                    candidate[k + 1].x = candidate[k].f_resid;
-                }
-            }
-        }
-        detail::apply_trajectory_objective_scale<Model>(
-            candidate, N, config, active[0].objective_scale);
-    }
-
 public:
     void reset() override { merit_nu = 1000.0; }
 
-    // After μ↓ the ratcheted merit_nu was calibrated against the old μ's dual
-    // magnitudes and would bias future searches toward over-penalising
-    // constraint violation. Reset to baseline so the next search() re-derives
-    // merit_nu from the current duals.
     void on_barrier_update() override { merit_nu = 1000.0; }
 
-    // Test / diagnostic accessor.
     double get_merit_nu() const { return merit_nu; }
 
-    LineSearchResult search(TrajectoryType& trajectory, LinearSolver<TrajArray>& /*linear_solver*/,
-        const std::array<double, MAX_N>& dt_traj, double mu, double /*reg*/,
-        const SolverConfig& config) override
+    LineSearchResult search(TrajectoryType& trajectory, ProblemDataType& problem,
+        const LinArray& active_lin, const DirArray& dir, LinearSolverType& /*linear_solver*/,
+        DirArray& /*dir_soc*/, double mu, double /*reg*/, const SolverConfig& config) override
     {
         int N = trajectory.N;
-        auto& active = trajectory.active();
+        const auto& active = trajectory.active();
 
-        // 1. Update Nu
         double max_dual = 0.0;
         for (int k = 0; k <= N; ++k) {
             double local_max = MatOps::norm_inf(active[k].lam);
@@ -396,20 +346,17 @@ public:
             merit_nu = required_nu;
         }
 
-        // 2. Initial Merit
-        double phi_0 = compute_merit(active, N, mu, config);
+        double phi_0 = compute_merit(active, problem.stages, N, mu, config);
         if (!std::isfinite(phi_0)) {
             LineSearchResult result(0.0);
             result.status = SolverStatus::NUMERICAL_ERROR;
             return result;
         }
 
-        // 3. Calc max alpha
-        double alpha = fraction_to_boundary_rule<TrajArray, Model>(
-            active, N, config.line_search_tau, config);
+        double alpha = fraction_to_boundary_rule<Model>(
+            active, problem.stages, dir, N, config.line_search_tau, config);
 
-        trajectory.prepare_candidate();
-        auto& candidate = trajectory.candidate();
+        auto& trial = trajectory.trial();
 
         bool accepted = false;
         int ls_iter = 0;
@@ -417,11 +364,12 @@ public:
         double dphi = 0.0;
         if (config.armijo_c1 > 0.0 && alpha > 0.0) {
             if (!config.enable_line_search_rollout) {
-                dphi = compute_merit_directional_derivative(active, N, mu, config);
+                dphi = compute_merit_directional_derivative(
+                    active, problem.stages, active_lin, dir, N, mu, config);
             } else {
                 const double eps_alpha = std::min(1.0e-6, std::max(1.0e-10, alpha * 1.0e-6));
-                build_trial(candidate, active, dt_traj, N, eps_alpha, config);
-                const double phi_eps = compute_merit(candidate, N, mu, config);
+                Base::build_trial_trajectory_(trial, active, dir, problem, N, eps_alpha, config);
+                const double phi_eps = compute_merit(trial, problem.stages, N, mu, config);
                 dphi = (phi_eps - phi_0) / eps_alpha;
             }
             if (!std::isfinite(dphi)) {
@@ -432,21 +380,15 @@ public:
         }
 
         while (ls_iter < config.line_search_max_iters) {
-            build_trial(candidate, active, dt_traj, N, alpha, config);
+            Base::build_trial_trajectory_(trial, active, dir, problem, N, alpha, config);
 
-            double phi_alpha = compute_merit(candidate, N, mu, config);
+            double phi_alpha = compute_merit(trial, problem.stages, N, mu, config);
             if (!std::isfinite(phi_alpha)) {
                 LineSearchResult result(0.0);
                 result.status = SolverStatus::NUMERICAL_ERROR;
                 return result;
             }
 
-            // Standard Armijo sufficient decrease:
-            //   phi(alpha) <= phi(0) + c1 * alpha * dphi
-            // dphi is estimated once by a tiny finite-difference step along
-            // the same trial-point construction. If the direction is not a
-            // merit descent direction, fall back to strict decrease rather
-            // than accepting a non-descent "Armijo" step.
             if (config.armijo_c1 > 0.0) {
                 const double threshold = phi_0 + config.armijo_c1 * alpha * dphi;
                 if (dphi < 0.0 && phi_alpha <= threshold) {
@@ -455,7 +397,6 @@ public:
                     accepted = true;
                 }
             } else {
-                // Simple decrease (legacy, no Armijo).
                 if (phi_alpha < phi_0) {
                     accepted = true;
                 }
@@ -471,7 +412,7 @@ public:
         if (accepted) {
             trajectory.swap();
         } else {
-            return LineSearchResult(0.0); // Fail
+            return LineSearchResult(0.0);
         }
 
         return LineSearchResult(alpha);
@@ -482,6 +423,11 @@ public:
 template <typename Model, int MAX_N>
 class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
     using Base = LineSearchStrategy<Model, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::LinArray;
+    using typename Base::LinearSolverType;
+    using typename Base::ProbArray;
+    using typename Base::ProblemDataType;
     using typename Base::TrajArray;
     using typename Base::TrajectoryType;
 
@@ -518,27 +464,26 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
     std::array<std::pair<double, double>, FILTER_CAPACITY> filter {};
     size_t filter_size_ = 0;
     size_t filter_next_ = 0;
-    TrajArray soc_scratch_ {};
     bool filter_bounds_initialized_ = false;
     double theta_min_ = 0.0;
     double theta_max_ = 0.0;
 
-    std::pair<double, double> compute_metrics(
-        const TrajArray& t, int N, double mu, const SolverConfig& config)
+    std::pair<double, double> compute_metrics(const TrajArray& t, const ProbArray& prob_stages,
+        int N, double mu, const SolverConfig& config)
     {
         double theta = 0.0;
         double phi = 0.0;
-        const int NC = Model::NC;
-        const int NX = Model::NX;
+        constexpr int NC = Model::NC;
+        constexpr int NX = Model::NX;
 
         for (int k = 0; k <= N; ++k) {
-            const auto& kp = t[k];
+            const auto& iter = t[k];
+            const auto& prob = prob_stages[k];
 
-            // Objective (Phi) Calculation
-            phi += kp.cost;
+            phi += iter.cost;
             for (int i = 0; i < NC; ++i) {
-                if (kp.s(i) > config.min_barrier_slack) {
-                    phi -= mu * std::log(kp.s(i));
+                if (iter.s(i) > config.min_barrier_slack) {
+                    phi -= mu * std::log(iter.s(i));
                 } else {
                     phi += config.barrier_inf_cost;
                 }
@@ -547,59 +492,44 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
                     continue;
                 }
 
-                // L1 Soft Constraint
-                if (detail::active_l1_soft_constraint<Model>(kp, i, config)) {
-                    const double w = kp.l1_weight(i);
-                    // Barrier terms
-                    if (kp.soft_s(i) > config.min_barrier_slack) {
-                        phi -= mu * std::log(kp.soft_s(i));
+                if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
+                    const double w = prob.l1_weight(i);
+                    if (iter.soft_s(i) > config.min_barrier_slack) {
+                        phi -= mu * std::log(iter.soft_s(i));
                     } else {
                         phi += config.barrier_inf_cost;
                     }
 
-                    const double soft_dual = detail::l1_soft_dual_gap<Model>(kp, i);
+                    const double soft_dual = detail::l1_soft_dual_gap<Model>(iter, prob, i);
                     if (soft_dual > detail::l1_soft_dual_floor(w, config)) {
                         phi -= mu * std::log(soft_dual);
                     } else {
                         phi += config.barrier_inf_cost;
                     }
 
-                    // L1 linear penalty plus same-row L2 quadratic penalty, if present.
-                    phi += detail::l1_soft_penalty_value<Model>(kp, i);
-                }
-
-                // L2 Soft Constraint
-                else {
-                    const double w = detail::effective_l2_soft_weight<Model>(kp, i, config);
-                    // L2 Quadratic Penalty: 0.5 * w * (g + s)^2
-                    double viol = detail::true_constraint_value<Model>(kp, i) + kp.s(i);
+                    phi += detail::l1_soft_penalty_value<Model>(iter, prob, i);
+                } else {
+                    const double w = detail::effective_l2_soft_weight<Model>(prob, i, config);
+                    double viol = detail::true_constraint_value<Model>(iter, i) + iter.s(i);
                     phi += 0.5 * w * viol * viol;
                 }
             }
 
-            // Infeasibility (Theta)
             for (int i = 0; i < NC; ++i) {
-                // Correct residual for L1/L2
                 if (detail::hard_constraint_row<Model>(i)) {
-                    // Hard
-                    theta += std::abs(detail::true_constraint_value<Model>(kp, i) + kp.s(i));
-                } else if (detail::active_l1_soft_constraint<Model>(kp, i, config)) {
-                    // L1: Check extended system residual
+                    theta += std::abs(detail::true_constraint_value<Model>(iter, i) + iter.s(i));
+                } else if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
                     theta += std::abs(
-                        detail::true_constraint_value<Model>(kp, i) + kp.s(i) - kp.soft_s(i));
+                        detail::true_constraint_value<Model>(iter, i) + iter.s(i) - iter.soft_s(i));
                 } else {
-                    const double w = detail::effective_l2_soft_weight<Model>(kp, i, config);
-                    // L2 soft constraints use the primal-dual residual
-                    // g_true + s - lam/w = 0. Keep filter theta consistent with
-                    // compute_max_violation() on the true nonlinear constraint.
-                    theta += std::abs(
-                        detail::true_constraint_value<Model>(kp, i) + kp.s(i) - kp.lam(i) / w);
+                    const double w = detail::effective_l2_soft_weight<Model>(prob, i, config);
+                    theta += std::abs(detail::true_constraint_value<Model>(iter, i) + iter.s(i)
+                        - iter.lam(i) / w);
                 }
             }
 
-            // Dynamic Defect
             if (k < N) {
-                MSVec<double, NX> defect = t[k + 1].x - kp.f_resid;
+                MSVec<double, NX> defect = t[k + 1].x - iter.f_resid;
                 for (int j = 0; j < NX; ++j) {
                     theta += std::abs(defect(j));
                 }
@@ -608,8 +538,9 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
         return { theta, phi };
     }
 
-    double compute_phi_directional_derivative(
-        const TrajArray& t, int N, double mu, const SolverConfig& config) const
+    double compute_phi_directional_derivative(const TrajArray& t, const ProbArray& prob_stages,
+        const LinArray& lin, const DirArray& dir, int N, double mu,
+        const SolverConfig& config) const
     {
         double dphi = 0.0;
         constexpr int NC = Model::NC;
@@ -617,46 +548,52 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
         constexpr int NU = Model::NU;
 
         for (int k = 0; k <= N; ++k) {
-            const auto& kp = t[k];
+            const auto& iter = t[k];
+            const auto& prob = prob_stages[k];
+            const auto& l = lin[k];
+            const auto& step = dir[k];
+
             for (int j = 0; j < NX; ++j) {
-                dphi += kp.q(j) * kp.dx(j);
+                dphi += l.q(j) * step.dx(j);
             }
             if (k < N) {
                 for (int j = 0; j < NU; ++j) {
-                    dphi += kp.r(j) * kp.du(j);
+                    dphi += l.r(j) * step.du(j);
                 }
             }
 
             for (int i = 0; i < NC; ++i) {
-                if (kp.s(i) > config.min_barrier_slack) {
-                    dphi -= mu * kp.ds(i) / kp.s(i);
+                if (iter.s(i) > config.min_barrier_slack) {
+                    dphi -= mu * step.ds(i) / iter.s(i);
                 }
 
-                double g_dir = kp.ds(i);
+                double g_dir = step.ds(i);
                 for (int j = 0; j < NX; ++j) {
-                    g_dir += kp.C(i, j) * kp.dx(j);
+                    g_dir += l.C(i, j) * step.dx(j);
                 }
                 if (k < N) {
                     for (int j = 0; j < NU; ++j) {
-                        g_dir += kp.D(i, j) * kp.du(j);
+                        g_dir += l.D(i, j) * step.du(j);
                     }
                 }
 
                 if (detail::hard_constraint_row<Model>(i)) {
                     continue;
-                } else if (detail::active_l1_soft_constraint<Model>(kp, i, config)) {
-                    const double w = kp.l1_weight(i);
-                    if (kp.soft_s(i) > config.min_barrier_slack) {
-                        dphi -= mu * kp.dsoft_s(i) / kp.soft_s(i);
+                } else if (detail::active_l1_soft_constraint<Model>(prob, i, config)) {
+                    const double w = prob.l1_weight(i);
+                    if (iter.soft_s(i) > config.min_barrier_slack) {
+                        dphi -= mu * step.dsoft_s(i) / iter.soft_s(i);
                     }
-                    const double soft_dual = detail::l1_soft_dual_gap<Model>(kp, i);
+                    const double soft_dual = detail::l1_soft_dual_gap<Model>(iter, prob, i);
                     if (soft_dual > detail::l1_soft_dual_floor(w, config)) {
-                        dphi -= mu * detail::l1_soft_dual_direction<Model>(kp, i) / soft_dual;
+                        dphi -= mu * detail::l1_soft_dual_direction<Model>(step, prob, i)
+                            / soft_dual;
                     }
-                    dphi += detail::l1_soft_penalty_direction<Model>(kp, i);
+                    dphi += detail::l1_soft_penalty_direction<Model>(iter, step, prob, i);
                 } else {
-                    const double w = detail::effective_l2_soft_weight<Model>(kp, i, config);
-                    const double residual = detail::true_constraint_value<Model>(kp, i) + kp.s(i);
+                    const double w = detail::effective_l2_soft_weight<Model>(prob, i, config);
+                    const double residual
+                        = detail::true_constraint_value<Model>(iter, i) + iter.s(i);
                     dphi += w * residual * g_dir;
                 }
             }
@@ -694,8 +631,6 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
             return false;
         }
 
-        // Check against current point (Sufficient Decrease)
-        // Condition: theta <= (1-gamma)*theta_0 OR phi <= phi_0 - gamma*theta_0
         bool sufficient_decrease = (theta <= (1.0 - config.filter_gamma_theta) * theta_0)
             || (phi <= phi_0 - config.filter_gamma_phi * theta_0);
 
@@ -703,7 +638,6 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
             return false;
         }
 
-        // Check against filter
         for (size_t idx = 0; idx < filter_size_; ++idx) {
             const auto& entry = filter[idx];
             double theta_j = entry.first;
@@ -736,9 +670,10 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
         return result;
     }
 
-    SocCorrectionDecision try_soc_correction(const TrajArray& active, TrajArray& candidate,
-        LinearSolver<TrajArray>& linear_solver, const std::array<double, MAX_N>& dt_traj, int N,
-        double mu, double reg, double theta_0, double phi_0, const SolverConfig& config)
+    SocCorrectionDecision try_soc_correction(const TrajArray& active, TrajArray& trial,
+        ProblemDataType& problem, const LinArray& active_lin, LinearSolverType& linear_solver,
+        DirArray& dir_soc, int N, double mu, double reg, double theta_0, double phi_0,
+        const SolverConfig& config)
     {
         SocCorrectionDecision decision;
         if (config.enable_line_search_rollout) {
@@ -749,58 +684,40 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
             MLOG_DEBUG("Step rejected. Attempting SOC.");
         }
 
-        // Reuse preallocated scratch storage: SOC needs a full knot copy so the Riccati
-        // solve can reuse the active linearization matrices without putting a trajectory
-        // sized object on the call stack.
-        TrajArray& soc_data = soc_scratch_;
         for (int k = 0; k <= N; ++k) {
-            soc_data[k] = active[k];
+            detail::evaluate_soc_constraints<Model>(
+                active[k], problem[k], trial[k], problem.objective_scale, config, k == N);
         }
 
-        // SOC correction is applied to the trial candidate, so the primal-dual variables used in
-        // the correction equations must also be the candidate's. Keep A/B/C/D/Q/R/H from the
-        // active linearization for Riccati reuse.
-        for (int k = 0; k <= N; ++k) {
-            soc_data[k].s = candidate[k].s;
-            soc_data[k].lam = candidate[k].lam;
-            soc_data[k].soft_s = candidate[k].soft_s;
-        }
-        for (int k = 0; k <= N; ++k) {
-            detail::evaluate_soc_constraints<Model>(active[k], candidate[k], config);
-        }
-
-        // solve_soc uses the candidate as nonlinear residual source and writes the correction step
-        // into soc_data.
-        const LinearSolveResult soc_result = linear_solver.solve_soc(
-            soc_data, candidate, N, mu, reg, config.inertia_strategy, config);
+        const LinearSolveResult soc_result = linear_solver.solve_soc(trial, problem.stages,
+            active_lin, trial, dir_soc, N, mu, reg, config.inertia_strategy, config);
         if (!soc_result.ok) {
             return decision;
         }
 
-        const double beta_soc = fraction_to_boundary_rule<TrajArray, Model>(
-            soc_data, N, config.line_search_tau, config);
+        const double beta_soc = fraction_to_boundary_rule<Model>(
+            trial, problem.stages, dir_soc, N, config.line_search_tau, config);
         if (beta_soc <= 1e-8) {
             return decision;
         }
 
         for (int k = 0; k <= N; ++k) {
-            candidate[k].x += beta_soc * soc_data[k].dx;
+            trial[k].x += beta_soc * dir_soc[k].dx;
             if (k < N) {
-                candidate[k].u += beta_soc * soc_data[k].du;
+                trial[k].u += beta_soc * dir_soc[k].du;
             } else {
-                candidate[k].u.setZero();
+                trial[k].u.setZero();
             }
-            candidate[k].s += beta_soc * soc_data[k].ds;
-            candidate[k].lam += beta_soc * soc_data[k].dlam;
-            candidate[k].soft_s += beta_soc * soc_data[k].dsoft_s;
+            trial[k].s += beta_soc * dir_soc[k].ds;
+            trial[k].lam += beta_soc * dir_soc[k].dlam;
+            trial[k].soft_s += beta_soc * dir_soc[k].dsoft_s;
 
-            const double current_dt = (k < N) ? dt_traj[k] : 0.0;
-            detail::evaluate_model_stage<Model>(candidate[k], config, current_dt, k == N);
+            const double current_dt = (k < N) ? problem.dt[static_cast<std::size_t>(k)] : 0.0;
+            Base::evaluate_trial_stage_(
+                trial[k], problem[k], problem.objective_scale, current_dt, k == N, config);
         }
-        detail::apply_trajectory_objective_scale<Model>(
-            candidate, N, config, active[0].objective_scale);
 
-        const auto m_soc = compute_metrics(candidate, N, mu, config);
+        const auto m_soc = compute_metrics(trial, problem.stages, N, mu, config);
         if (!finite_metrics(m_soc)) {
             decision.status = SolverStatus::NUMERICAL_ERROR;
             return decision;
@@ -824,39 +741,34 @@ public:
         theta_max_ = 0.0;
     }
 
-    // IPOPT §3.1: φ = cost − μ·Σ log(s) — filter entries recorded under the
-    // old μ contain stale φ values that are not comparable at the new μ. Clear
-    // the filter so the next search() builds a fresh history under the new μ.
     void on_barrier_update() override { reset(); }
 
-    // Test / diagnostic accessor.
     size_t filter_size() const { return filter_size_; }
 
-    LineSearchResult search(TrajectoryType& trajectory, LinearSolver<TrajArray>& linear_solver,
-        const std::array<double, MAX_N>& dt_traj, double mu, double reg,
-        const SolverConfig& config) override
+    LineSearchResult search(TrajectoryType& trajectory, ProblemDataType& problem,
+        const LinArray& active_lin, const DirArray& dir, LinearSolverType& linear_solver,
+        DirArray& dir_soc, double mu, double reg, const SolverConfig& config) override
     {
         int N = trajectory.N;
-        auto& active = trajectory.active();
+        const auto& active = trajectory.active();
 
-        auto m_0 = compute_metrics(active, N, mu, config);
+        auto m_0 = compute_metrics(active, problem.stages, N, mu, config);
         if (!finite_metrics(m_0)) {
             return numerical_error_result();
         }
         double theta_0 = m_0.first;
         double phi_0 = m_0.second;
         initialize_filter_bounds(theta_0, config);
-        const double dphi = compute_phi_directional_derivative(active, N, mu, config);
+        const double dphi = compute_phi_directional_derivative(
+            active, problem.stages, active_lin, dir, N, mu, config);
         if (!std::isfinite(dphi)) {
             return numerical_error_result();
         }
 
-        // Fraction to Boundary
-        double alpha = fraction_to_boundary_rule<TrajArray, Model>(
-            active, N, config.line_search_tau, config);
+        double alpha = fraction_to_boundary_rule<Model>(
+            active, problem.stages, dir, N, config.line_search_tau, config);
 
-        trajectory.prepare_candidate();
-        auto& candidate = trajectory.candidate();
+        auto& trial = trajectory.trial();
 
         bool accepted = false;
         int ls_iter = 0;
@@ -865,53 +777,9 @@ public:
         AcceptedStepType accepted_type = AcceptedStepType::HType;
 
         while (ls_iter < config.line_search_max_iters) {
-            if (!config.enable_line_search_rollout) {
-                for (int k = 0; k <= N; ++k) {
-                    candidate[k].x = active[k].x + alpha * active[k].dx;
-                    if (k < N) {
-                        candidate[k].u = active[k].u + alpha * active[k].du;
-                    } else {
-                        candidate[k].u.setZero();
-                    }
-                    candidate[k].s = active[k].s + alpha * active[k].ds;
-                    candidate[k].lam = active[k].lam + alpha * active[k].dlam;
-                    candidate[k].soft_s = active[k].soft_s + alpha * active[k].dsoft_s;
-                    candidate[k].p = active[k].p;
+            Base::build_trial_trajectory_(trial, active, dir, problem, N, alpha, config);
 
-                    double current_dt = (k < N) ? dt_traj[k] : 0.0;
-
-                    detail::evaluate_model_stage<Model>(candidate[k], config, current_dt, k == N);
-                }
-            } else {
-                // Dynamics-projection heuristic, not the canonical
-                // multiple-shooting line-search point z + alpha*dz. This
-                // re-integrates states after applying the multiple-shooting
-                // control/slack/dual step; it is not an iLQR/DDP rollout with
-                // u + alpha*k + K*(x_rollout - x_nominal).
-                candidate[0].x = active[0].x;
-                for (int k = 0; k <= N; ++k) {
-                    if (k < N) {
-                        candidate[k].u = active[k].u + alpha * active[k].du;
-                    } else {
-                        candidate[k].u.setZero();
-                    }
-                    candidate[k].s = active[k].s + alpha * active[k].ds;
-                    candidate[k].lam = active[k].lam + alpha * active[k].dlam;
-                    candidate[k].soft_s = active[k].soft_s + alpha * active[k].dsoft_s;
-                    candidate[k].p = active[k].p;
-
-                    double current_dt = (k < N) ? dt_traj[k] : 0.0;
-
-                    detail::evaluate_model_stage<Model>(candidate[k], config, current_dt, k == N);
-                    if (k < N) {
-                        candidate[k + 1].x = candidate[k].f_resid;
-                    }
-                }
-            }
-            detail::apply_trajectory_objective_scale<Model>(
-                candidate, N, config, active[0].objective_scale);
-
-            auto m_alpha = compute_metrics(candidate, N, mu, config);
+            auto m_alpha = compute_metrics(trial, problem.stages, N, mu, config);
             if (!finite_metrics(m_alpha)) {
                 return numerical_error_result();
             }
@@ -922,14 +790,11 @@ public:
                 accepted_type = acceptance.type;
             }
 
-            // SOC Logic
-            // Current SOC is defined for multiple-shooting candidate updates. In rollout mode,
-            // state corrections are not applied directly, so skip SOC until a control-space SOC
-            // variant is implemented.
             if (!accepted && config.enable_soc && !soc_attempted && ls_iter == 0
                 && alpha > config.soc_trigger_alpha && !config.enable_line_search_rollout) {
-                const SocCorrectionDecision soc_decision = try_soc_correction(
-                    active, candidate, linear_solver, dt_traj, N, mu, reg, theta_0, phi_0, config);
+                const SocCorrectionDecision soc_decision
+                    = try_soc_correction(active, trial, problem, active_lin, linear_solver, dir_soc,
+                        N, mu, reg, theta_0, phi_0, config);
                 soc_attempted = true;
                 accepted = soc_decision.accepted;
                 result.soc_attempted = true;
@@ -966,7 +831,7 @@ public:
             }
         } else {
             result.alpha = 0.0;
-            return result; // Fail
+            return result;
         }
 
         result.alpha = alpha;
@@ -974,4 +839,4 @@ public:
     }
 };
 
-}
+} // namespace minisolver

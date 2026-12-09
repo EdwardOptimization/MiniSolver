@@ -1,12 +1,12 @@
 #pragma once
 #include "minisolver/core/error_policy.h"
-#include "minisolver/core/types.h"
 #include "minisolver/core/solver_options.h"
-#include "minisolver/matrix/matrix_defs.h"
+#include "minisolver/core/types.h"
 #include "minisolver/integrator/numerical_jacobian.h"
-#include <cstdint>
-#include <cmath>
+#include "minisolver/matrix/matrix_defs.h"
 #include <array>
+#include <cmath>
+#include <cstdint>
 
 namespace minisolver {
 
@@ -19,7 +19,7 @@ struct {{MODEL_NAME}} {
 
 {{CONTINUOUS_DYNAMICS_SECTION}}
 
-    // --- Integrator Interface ---
+    // --- Standalone Integrator Interface ---
     template<typename T>
     static MSVec<T, NX> integrate(
         const MSVec<T, NX>& x_in,
@@ -31,96 +31,66 @@ struct {{MODEL_NAME}} {
 {{INTEGRATE_BODY}}
     }
 
-    // --- 1. Compute Dynamics (f_resid, A, B) ---
-    template<typename T>
-    static void compute_dynamics(KnotPoint<T,NX,NU,NC,NP>& kp, IntegratorType type, double dt) {
-{{COMPUTE_DYNAMICS_BODY}}
-    }
-
 {{UPDATE_SOFT_CONSTRAINT_WEIGHTS_SECTION}}
 
-    // --- 2. Compute QP/IPM Constraints (g_val, C, D) ---
+    // --- 1. Value-Only Evaluation (Stage & Terminal) ---
     template<typename T>
-    static void compute_qp_constraints(KnotPoint<T,NX,NU,NC,NP>& kp) {
-{{COMPUTE_CONSTRAINTS_BODY}}
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob)
+    {
+{{EVAL_STAGE_VALUES_BODY}}
     }
 
-    // Legacy alias for hand-written code that still calls compute_constraints().
     template<typename T>
-    static void compute_constraints(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        compute_qp_constraints(kp);
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob)
+    {
+{{EVAL_TERMINAL_VALUES_BODY}}
     }
 
-    // --- 2.1 Compute True Constraints (g_true) ---
-    template<typename T>
-    static void compute_true_constraints(KnotPoint<T,NX,NU,NC,NP>& kp) {
-{{COMPUTE_TRUE_CONSTRAINTS_BODY}}
-    }
-
-    // --- 2.5 Terminal Stage: x-only projection of QP/IPM constraints ---
-    template<typename T>
-    static void compute_terminal_qp_constraints(KnotPoint<T,NX,NU,NC,NP>& kp) {
-{{COMPUTE_TERMINAL_CONSTRAINTS_BODY}}
-    }
-
-    // Legacy alias for hand-written code that still calls compute_terminal_constraints().
-    template<typename T>
-    static void compute_terminal_constraints(KnotPoint<T,NX,NU,NC,NP>& kp) {
-        compute_terminal_qp_constraints(kp);
-    }
-
-    // --- 2.5.1 Terminal Stage: true x-only constraint residuals ---
-    template<typename T>
-    static void compute_terminal_true_constraints(KnotPoint<T,NX,NU,NC,NP>& kp) {
-{{COMPUTE_TERMINAL_TRUE_CONSTRAINTS_BODY}}
-    }
-
-    // --- 2.6 SOC correction constraints ---
+    // --- 1.5 SOC Trial Constraint Residuals ---
     template<typename T>
     static void compute_soc_constraints(
-        const KnotPoint<T,NX,NU,NC,NP>& active_kp,
-        KnotPoint<T,NX,NU,NC,NP>& trial_kp) {
+        const StageIterate<T, NX, NU, NC>& ms_active,
+        const StageProblemData<T, NC, NP>& ms_prob,
+        StageIterate<T, NX, NU, NC>& ms_trial)
+    {
 {{COMPUTE_SOC_CONSTRAINTS_BODY}}
     }
 
-    // --- 3. Compute Cost (Implemented via template for Exact/GN) ---
-    {{COMPUTE_COST_SECTION}}
-
-    // --- 3.5 Terminal Cost (u projected to zero) ---
-    {{COMPUTE_TERMINAL_COST_SECTION}}
-
-    // --- 4. Compute All (Convenience) ---
+    // --- 2. Discrete Dynamics Linearization (A, B) ---
     template<typename T>
-    static void compute(KnotPoint<T,NX,NU,NC,NP>& kp, IntegratorType type, double dt) {
-        update_soft_constraint_weights(kp);
-        compute_dynamics(kp, type, dt);
-        compute_qp_constraints(kp);
-        compute_true_constraints(kp);
-        compute_cost(kp); // Default exact Hessian for backward compatibility.
+    static void eval_dynamics_linearization(
+        const StageIterate<T, NX, NU, NC>& ms_iter,
+        const StageProblemData<T, NC, NP>& ms_prob,
+        IntegratorType type,
+        double dt,
+        StageLinearization<T, NX, NU, NC>& ms_lin)
+    {
+{{EVAL_DYNAMICS_LINEARIZATION_BODY}}
     }
 
-    template<typename T>
-    static void compute_exact(KnotPoint<T,NX,NU,NC,NP>& kp, IntegratorType type, double dt) {
-        update_soft_constraint_weights(kp);
-        compute_dynamics(kp, type, dt);
-        compute_qp_constraints(kp);
-        compute_true_constraints(kp);
-        compute_cost_exact(kp); // Exact Hessian
-    }
+    // --- 3. Stage & Terminal Cost + Constraint Linearization (q, r, Q, R, H, C, D) ---
+    {{EVAL_STAGE_LINEARIZATION_SECTION}}
 
-    // --- 5. Sparse Kernels (Generated) ---
+    {{EVAL_TERMINAL_LINEARIZATION_SECTION}}
+
+    // --- 4. Sparse Kernels (Generated) ---
     // [[SPARSE_KERNELS_START]]
-    // --- 6. Fused Riccati Kernel (Generated) ---
-    // Updates kp.Q_bar, R_bar, H_bar, q_bar, r_bar in one go.
-    // Uses Vxx, Vx from next step.
+    // --- 5. Fused Riccati Kernel (Generated) ---
+    // Accumulates A^T*Vxx*A, B^T*Vxx*B, B^T*Vxx*A, A^T*Vx, B^T*Vx into ms_ric.
     template<typename T>
     static void compute_fused_riccati_step(
-        const MSMat<T, NX, NX>& Vxx, 
+        const MSMat<T, NX, NX>& Vxx,
         const MSVec<T, NX>& Vx,
-        KnotPoint<T,NX,NU,NC,NP>& kp) 
+        const StageLinearization<T, NX, NU, NC>& ms_lin,
+        StageRiccatiWorkspace<T, NX, NU, NC>& ms_ric)
     {
 {{FUSED_RICCATI_STEP_BODY}}
     }
     // [[SPARSE_KERNELS_END]]
 };
-}
+
+} // namespace minisolver

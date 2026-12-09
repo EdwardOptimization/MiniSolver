@@ -43,13 +43,13 @@ struct ScaledSoftCorridorModel {
     static constexpr bool any_l2_constraints = true;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight.setZero();
-        kp.l2_weight.setZero();
-        kp.l1_weight(2) = T(60.0);
-        kp.l1_weight(3) = T(0.08);
-        kp.l2_weight(3) = T(0.5);
+        prob.l1_weight.setZero();
+        prob.l2_weight.setZero();
+        prob.l1_weight(2) = T(60.0);
+        prob.l1_weight(3) = T(0.08);
+        prob.l2_weight(3) = T(0.5);
     }
 
     template <typename T>
@@ -65,143 +65,134 @@ struct ScaledSoftCorridorModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid = integrate(kp.x, kp.u, kp.p, dt, type);
-        kp.A.setZero();
-        kp.A(0, 0) = T(1.0);
-        kp.A(0, 2) = T(dt);
-        kp.A(1, 1) = T(1.0);
-        kp.A(1, 3) = T(dt);
-        kp.A(2, 2) = T(1.0);
-        kp.A(3, 3) = T(1.0);
+        const T dx = iter.x(0) - T(8.0);
+        const T dy = iter.x(1) - T(0.9);
+        const T dvx = iter.x(2) - T(3.8);
+        const T dvy = iter.x(3);
+        iter.cost_unscaled = T(500.0) * (dx * dx + dy * dy) + T(100.0) * (dvx * dvx + dvy * dvy)
+            + T(5.0) * (iter.u(0) * iter.u(0) + iter.u(1) * iter.u(1));
+        iter.cost = iter.cost_unscaled;
 
-        kp.B.setZero();
-        kp.B(0, 0) = T(0.5 * dt * dt);
-        kp.B(1, 1) = T(0.5 * dt * dt);
-        kp.B(2, 0) = T(dt);
-        kp.B(3, 1) = T(dt);
-    }
-
-    template <typename T> static void compute_qp_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.g_val(0) = kp.u(0) - T(4.0);
-        kp.g_val(1) = -kp.u(0) - T(4.0);
-        kp.g_val(2) = kp.x(1) - T(0.35);
-        kp.g_val(3) = T(1000.0) * (kp.x(2) - T(2.5));
-
-        kp.C.setZero();
-        kp.D.setZero();
-        kp.D(0, 0) = T(1.0);
-        kp.D(1, 0) = T(-1.0);
-        kp.C(2, 1) = T(1.0);
-        kp.C(3, 2) = T(1000.0);
-    }
-
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_qp_constraints(kp);
-    }
-
-    template <typename T> static void compute_true_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.g_true(0) = kp.u(0) - T(4.0);
-        kp.g_true(1) = -kp.u(0) - T(4.0);
-        kp.g_true(2) = kp.x(1) - T(0.35);
-        kp.g_true(3) = T(1000.0) * (kp.x(2) - T(2.5));
+        iter.g_unscaled(0) = iter.u(0) - T(4.0);
+        iter.g_unscaled(1) = -iter.u(0) - T(4.0);
+        iter.g_unscaled(2) = iter.x(1) - T(0.35);
+        iter.g_unscaled(3) = T(1000.0) * (iter.x(2) - T(2.5));
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
     template <typename T>
-    static void compute_terminal_qp_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.g_val(0) = T(-4.0);
-        kp.g_val(1) = T(-4.0);
-        kp.g_val(2) = kp.x(1) - T(0.35);
-        kp.g_val(3) = T(1000.0) * (kp.x(2) - T(2.5));
+        const T dx = iter.x(0) - T(8.0);
+        const T dy = iter.x(1) - T(0.9);
+        const T dvx = iter.x(2) - T(3.8);
+        const T dvy = iter.x(3);
+        iter.cost_unscaled = T(500.0) * (dx * dx + dy * dy) + T(100.0) * (dvx * dvx + dvy * dvy);
+        iter.cost = iter.cost_unscaled;
 
-        kp.C.setZero();
-        kp.D.setZero();
-        kp.C(2, 1) = T(1.0);
-        kp.C(3, 2) = T(1000.0);
+        iter.g_unscaled(0) = T(-4.0);
+        iter.g_unscaled(1) = T(-4.0);
+        iter.g_unscaled(2) = iter.x(1) - T(0.35);
+        iter.g_unscaled(3) = T(1000.0) * (iter.x(2) - T(2.5));
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
     }
 
     template <typename T>
-    static void compute_terminal_true_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.g_true(0) = T(-4.0);
-        kp.g_true(1) = T(-4.0);
-        kp.g_true(2) = kp.x(1) - T(0.35);
-        kp.g_true(3) = T(1000.0) * (kp.x(2) - T(2.5));
+        lin.A.setZero();
+        lin.A(0, 0) = T(1.0);
+        lin.A(0, 2) = T(dt);
+        lin.A(1, 1) = T(1.0);
+        lin.A(1, 3) = T(dt);
+        lin.A(2, 2) = T(1.0);
+        lin.A(3, 3) = T(1.0);
+
+        lin.B.setZero();
+        lin.B(0, 0) = T(0.5 * dt * dt);
+        lin.B(1, 1) = T(0.5 * dt * dt);
+        lin.B(2, 0) = T(dt);
+        lin.B(3, 1) = T(dt);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        const T dx = kp.x(0) - T(8.0);
-        const T dy = kp.x(1) - T(0.9);
-        const T dvx = kp.x(2) - T(3.8);
-        const T dvy = kp.x(3);
-        kp.cost = T(500.0) * (dx * dx + dy * dy) + T(100.0) * (dvx * dvx + dvy * dvy)
-            + T(5.0) * (kp.u(0) * kp.u(0) + kp.u(1) * kp.u(1));
+        const T dx = iter.x(0) - T(8.0);
+        const T dy = iter.x(1) - T(0.9);
+        const T dvx = iter.x(2) - T(3.8);
+        const T dvy = iter.x(3);
 
-        kp.q.setZero();
-        kp.q(0) = T(1000.0) * dx;
-        kp.q(1) = T(1000.0) * dy;
-        kp.q(2) = T(200.0) * dvx;
-        kp.q(3) = T(200.0) * dvy;
+        lin.q.setZero();
+        lin.q(0) = T(1000.0) * dx;
+        lin.q(1) = T(1000.0) * dy;
+        lin.q(2) = T(200.0) * dvx;
+        lin.q(3) = T(200.0) * dvy;
 
-        kp.r.setZero();
-        kp.r(0) = T(10.0) * kp.u(0);
-        kp.r(1) = T(10.0) * kp.u(1);
+        lin.r.setZero();
+        lin.r(0) = T(10.0) * iter.u(0);
+        lin.r(1) = T(10.0) * iter.u(1);
 
-        kp.Q.setZero();
-        kp.Q(0, 0) = T(1000.0);
-        kp.Q(1, 1) = T(1000.0);
-        kp.Q(2, 2) = T(200.0);
-        kp.Q(3, 3) = T(200.0);
+        lin.Q.setZero();
+        lin.Q(0, 0) = T(1000.0);
+        lin.Q(1, 1) = T(1000.0);
+        lin.Q(2, 2) = T(200.0);
+        lin.Q(3, 3) = T(200.0);
 
-        kp.R.setZero();
-        kp.R(0, 0) = T(10.0);
-        kp.R(1, 1) = T(10.0);
-        kp.H.setZero();
+        lin.R.setZero();
+        lin.R(0, 0) = T(10.0);
+        lin.R(1, 1) = T(10.0);
+        lin.H.setZero();
+
+        lin.C.setZero();
+        lin.D.setZero();
+        lin.D(0, 0) = T(1.0);
+        lin.D(1, 0) = T(-1.0);
+        lin.C(2, 1) = T(1.0);
+        lin.C(3, 2) = T(1000.0);
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
-    }
+        const T dx = iter.x(0) - T(8.0);
+        const T dy = iter.x(1) - T(0.9);
+        const T dvx = iter.x(2) - T(3.8);
+        const T dvy = iter.x(3);
 
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
+        lin.A.setZero();
+        lin.B.setZero();
 
-    template <typename T> static void compute_terminal_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        const T dx = kp.x(0) - T(8.0);
-        const T dy = kp.x(1) - T(0.9);
-        const T dvx = kp.x(2) - T(3.8);
-        const T dvy = kp.x(3);
-        kp.cost = T(500.0) * (dx * dx + dy * dy) + T(100.0) * (dvx * dvx + dvy * dvy);
+        lin.q.setZero();
+        lin.q(0) = T(1000.0) * dx;
+        lin.q(1) = T(1000.0) * dy;
+        lin.q(2) = T(200.0) * dvx;
+        lin.q(3) = T(200.0) * dvy;
+        lin.r.setZero();
 
-        kp.q.setZero();
-        kp.q(0) = T(1000.0) * dx;
-        kp.q(1) = T(1000.0) * dy;
-        kp.q(2) = T(200.0) * dvx;
-        kp.q(3) = T(200.0) * dvy;
-        kp.r.setZero();
+        lin.Q.setZero();
+        lin.Q(0, 0) = T(1000.0);
+        lin.Q(1, 1) = T(1000.0);
+        lin.Q(2, 2) = T(200.0);
+        lin.Q(3, 3) = T(200.0);
+        lin.R.setZero();
+        lin.H.setZero();
 
-        kp.Q.setZero();
-        kp.Q(0, 0) = T(1000.0);
-        kp.Q(1, 1) = T(1000.0);
-        kp.Q(2, 2) = T(200.0);
-        kp.Q(3, 3) = T(200.0);
-        kp.R.setZero();
-        kp.H.setZero();
-    }
-
-    template <typename T> static void compute_terminal_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_terminal_cost_gn(kp);
+        lin.C.setZero();
+        lin.D.setZero();
+        lin.C(2, 1) = T(1.0);
+        lin.C(3, 2) = T(1000.0);
     }
 };
 

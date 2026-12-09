@@ -38,10 +38,10 @@ struct L1SoftConstraintModel {
     static constexpr bool any_l2_constraints = false;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(soft_weight);
-        kp.l2_weight(0) = T(0);
+        prob.l1_weight(0) = T(soft_weight);
+        prob.l2_weight(0) = T(0);
     }
 };
 
@@ -61,10 +61,10 @@ struct L2SoftConstraintModel {
     static constexpr bool any_l2_constraints = true;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(0);
-        kp.l2_weight(0) = T(soft_weight);
+        prob.l1_weight(0) = T(0);
+        prob.l2_weight(0) = T(soft_weight);
     }
 };
 
@@ -85,10 +85,10 @@ struct MixedL1L2SoftConstraintModel {
     static constexpr bool any_l2_constraints = true;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(l1_weight);
-        kp.l2_weight(0) = T(l2_weight);
+        prob.l1_weight(0) = T(l1_weight);
+        prob.l2_weight(0) = T(l2_weight);
     }
 };
 
@@ -103,41 +103,43 @@ struct ScalingPropertyModel {
     static constexpr std::array<const char*, NP> param_names = {};
 };
 
-double row_inf_norm(const KnotPoint<double, ScalingPropertyModel::NX, ScalingPropertyModel::NU,
-                        ScalingPropertyModel::NC, ScalingPropertyModel::NP>& kp,
+double row_inf_norm(const StageIterate<double, ScalingPropertyModel::NX, ScalingPropertyModel::NU,
+                        ScalingPropertyModel::NC>& iter,
+    const StageLinearization<double, ScalingPropertyModel::NX, ScalingPropertyModel::NU,
+        ScalingPropertyModel::NC>& lin,
     int row)
 {
-    double norm = std::abs(kp.g_unscaled(row));
+    double norm = std::abs(iter.g_unscaled(row));
     for (int col = 0; col < ScalingPropertyModel::NX; ++col) {
-        norm = std::max(norm, std::abs(kp.C(row, col)));
+        norm = std::max(norm, std::abs(lin.C(row, col)));
     }
     for (int col = 0; col < ScalingPropertyModel::NU; ++col) {
-        norm = std::max(norm, std::abs(kp.D(row, col)));
+        norm = std::max(norm, std::abs(lin.D(row, col)));
     }
     return norm;
 }
 
-double objective_hessian_row_bound(const KnotPoint<double, ScalingPropertyModel::NX,
-    ScalingPropertyModel::NU, 0, ScalingPropertyModel::NP>& kp)
+double objective_hessian_row_bound(
+    const StageLinearization<double, ScalingPropertyModel::NX, ScalingPropertyModel::NU, 0>& lin)
 {
     double bound = 0.0;
     for (int row = 0; row < ScalingPropertyModel::NX; ++row) {
         double row_sum = 0.0;
         for (int col = 0; col < ScalingPropertyModel::NX; ++col) {
-            row_sum += std::abs(kp.Q(row, col));
+            row_sum += std::abs(lin.Q(row, col));
         }
         for (int col = 0; col < ScalingPropertyModel::NU; ++col) {
-            row_sum += std::abs(kp.H(col, row));
+            row_sum += std::abs(lin.H(col, row));
         }
         bound = std::max(bound, row_sum);
     }
     for (int row = 0; row < ScalingPropertyModel::NU; ++row) {
         double row_sum = 0.0;
         for (int col = 0; col < ScalingPropertyModel::NX; ++col) {
-            row_sum += std::abs(kp.H(row, col));
+            row_sum += std::abs(lin.H(row, col));
         }
         for (int col = 0; col < ScalingPropertyModel::NU; ++col) {
-            row_sum += std::abs(kp.R(row, col));
+            row_sum += std::abs(lin.R(row, col));
         }
         bound = std::max(bound, row_sum);
     }
@@ -148,8 +150,6 @@ double objective_hessian_row_bound(const KnotPoint<double, ScalingPropertyModel:
 
 TEST(PropertyRegressionTest, HardConstraintInitializationStaysOnCentralPath)
 {
-    using Knot = KnotPoint<double, 1, 1, 1, 0>;
-
     std::mt19937 rng(0xC0FFEE);
     std::uniform_real_distribution<double> g_dist(-10.0, 10.0);
     std::uniform_real_distribution<double> log_mu_dist(-8.0, -1.0);
@@ -157,25 +157,23 @@ TEST(PropertyRegressionTest, HardConstraintInitializationStaysOnCentralPath)
     for (int sample = 0; sample < 200; ++sample) {
         const double mu = std::pow(10.0, log_mu_dist(rng));
 
-        Knot kp;
-        kp.set_zero();
-        kp.g_val(0) = g_dist(rng);
+        StageIterate<double, 1, 1, 1> iter;
+        StageProblemData<double, 1, 0> prob;
+        iter.g_val(0) = g_dist(rng);
 
         detail::InitializationKernel::initialize_constraint_primal_dual<HardConstraintModel>(
-            kp, 0, mu);
+            iter, prob, 0, mu);
 
-        EXPECT_GT(kp.s(0), 0.0);
-        EXPECT_GT(kp.lam(0), 0.0);
-        EXPECT_TRUE(std::isfinite(kp.s(0)));
-        EXPECT_TRUE(std::isfinite(kp.lam(0)));
-        EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-12);
+        EXPECT_GT(iter.s(0), 0.0);
+        EXPECT_GT(iter.lam(0), 0.0);
+        EXPECT_TRUE(std::isfinite(iter.s(0)));
+        EXPECT_TRUE(std::isfinite(iter.lam(0)));
+        EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-12);
     }
 }
 
 TEST(PropertyRegressionTest, ViolatedHardConstraintInitializationScalesSlackWithResidual)
 {
-    using Knot = KnotPoint<double, 1, 1, 1, 0>;
-
     SolverConfig config;
     config.mu_init = 1e-1;
     config.warm_start_slack_init = 1e-6;
@@ -183,30 +181,29 @@ TEST(PropertyRegressionTest, ViolatedHardConstraintInitializationScalesSlackWith
 
     constexpr double g = 120.0;
 
-    Knot kp;
-    kp.set_zero();
-    kp.g_val(0) = g;
+    StageIterate<double, 1, 1, 1> iter;
+    StageProblemData<double, 1, 0> prob;
+    iter.g_val(0) = g;
 
     detail::InitializationKernel::initialize_constraint_primal_dual<HardConstraintModel>(
-        kp, 0, config.mu_init, config);
+        iter, prob, 0, config.mu_init, config);
 
-    EXPECT_GT(kp.s(0), 0.0);
-    EXPECT_GT(kp.lam(0), 0.0);
-    EXPECT_TRUE(std::isfinite(kp.s(0)));
-    EXPECT_TRUE(std::isfinite(kp.lam(0)));
-    EXPECT_NEAR(kp.s(0) * kp.lam(0), config.mu_init, 1e-12);
+    EXPECT_GT(iter.s(0), 0.0);
+    EXPECT_GT(iter.lam(0), 0.0);
+    EXPECT_TRUE(std::isfinite(iter.s(0)));
+    EXPECT_TRUE(std::isfinite(iter.lam(0)));
+    EXPECT_NEAR(iter.s(0) * iter.lam(0), config.mu_init, 1e-12);
 
     // With g > 0 there is no positive slack that can satisfy g + s = 0.
     // Initialization should therefore keep the barrier variables interior at
     // the violation scale instead of putting s at the tiny floor, which would
     // make lambda / s explode in the first Riccati/IPM system.
-    EXPECT_GE(kp.s(0), g);
-    EXPECT_LE(kp.lam(0) / kp.s(0), 10.0 * config.mu_init / (g * g));
+    EXPECT_GE(iter.s(0), g);
+    EXPECT_LE(iter.lam(0) / iter.s(0), 10.0 * config.mu_init / (g * g));
 }
 
 TEST(PropertyRegressionTest, L1SoftInitializationStaysInsideDualBox)
 {
-    using Knot = KnotPoint<double, 1, 1, 1, 0>;
     constexpr double w = L1SoftConstraintModel::soft_weight;
 
     std::mt19937 rng(0x51A7E);
@@ -216,29 +213,28 @@ TEST(PropertyRegressionTest, L1SoftInitializationStaysInsideDualBox)
     for (int sample = 0; sample < 200; ++sample) {
         const double mu = std::pow(10.0, log_mu_dist(rng));
 
-        Knot kp;
-        kp.set_zero();
-        kp.g_val(0) = g_dist(rng);
+        StageIterate<double, 1, 1, 1> iter;
+        StageProblemData<double, 1, 0> prob;
+        iter.g_val(0) = g_dist(rng);
 
         detail::InitializationKernel::initialize_constraint_primal_dual<L1SoftConstraintModel>(
-            kp, 0, mu);
+            iter, prob, 0, mu);
 
-        EXPECT_GT(kp.s(0), 0.0);
-        EXPECT_GT(kp.lam(0), 0.0);
-        EXPECT_LT(kp.lam(0), w);
-        EXPECT_GT(kp.soft_s(0), 0.0);
-        EXPECT_TRUE(std::isfinite(kp.s(0)));
-        EXPECT_TRUE(std::isfinite(kp.lam(0)));
-        EXPECT_TRUE(std::isfinite(kp.soft_s(0)));
-        EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-10);
-        EXPECT_NEAR(kp.soft_s(0) * (w - kp.lam(0)), mu, 1e-10);
-        EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.soft_s(0), 0.0, 1e-8);
+        EXPECT_GT(iter.s(0), 0.0);
+        EXPECT_GT(iter.lam(0), 0.0);
+        EXPECT_LT(iter.lam(0), w);
+        EXPECT_GT(iter.soft_s(0), 0.0);
+        EXPECT_TRUE(std::isfinite(iter.s(0)));
+        EXPECT_TRUE(std::isfinite(iter.lam(0)));
+        EXPECT_TRUE(std::isfinite(iter.soft_s(0)));
+        EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-10);
+        EXPECT_NEAR(iter.soft_s(0) * (w - iter.lam(0)), mu, 1e-10);
+        EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.soft_s(0), 0.0, 1e-8);
     }
 }
 
 TEST(PropertyRegressionTest, L2SoftInitializationSatisfiesCentralPathResidual)
 {
-    using Knot = KnotPoint<double, 1, 1, 1, 0>;
     constexpr double w = L2SoftConstraintModel::soft_weight;
 
     std::mt19937 rng(0x1202);
@@ -248,25 +244,24 @@ TEST(PropertyRegressionTest, L2SoftInitializationSatisfiesCentralPathResidual)
     for (int sample = 0; sample < 200; ++sample) {
         const double mu = std::pow(10.0, log_mu_dist(rng));
 
-        Knot kp;
-        kp.set_zero();
-        kp.g_val(0) = g_dist(rng);
+        StageIterate<double, 1, 1, 1> iter;
+        StageProblemData<double, 1, 0> prob;
+        iter.g_val(0) = g_dist(rng);
 
         detail::InitializationKernel::initialize_constraint_primal_dual<L2SoftConstraintModel>(
-            kp, 0, mu);
+            iter, prob, 0, mu);
 
-        EXPECT_GT(kp.s(0), 0.0);
-        EXPECT_GT(kp.lam(0), 0.0);
-        EXPECT_TRUE(std::isfinite(kp.s(0)));
-        EXPECT_TRUE(std::isfinite(kp.lam(0)));
-        EXPECT_NEAR(kp.s(0) * kp.lam(0), mu, 1e-10);
-        EXPECT_NEAR(kp.g_val(0) + kp.s(0) - kp.lam(0) / w, 0.0, 1e-8);
+        EXPECT_GT(iter.s(0), 0.0);
+        EXPECT_GT(iter.lam(0), 0.0);
+        EXPECT_TRUE(std::isfinite(iter.s(0)));
+        EXPECT_TRUE(std::isfinite(iter.lam(0)));
+        EXPECT_NEAR(iter.s(0) * iter.lam(0), mu, 1e-10);
+        EXPECT_NEAR(iter.g_val(0) + iter.s(0) - iter.lam(0) / w, 0.0, 1e-8);
     }
 }
 
 TEST(PropertyRegressionTest, FractionToBoundaryKeepsHardAndL1VariablesInterior)
 {
-    using Knot = KnotPoint<double, 1, 1, 1, 0>;
     constexpr int MaxN = 3;
     constexpr int N = 3;
     constexpr double tau = 0.95;
@@ -278,28 +273,29 @@ TEST(PropertyRegressionTest, FractionToBoundaryKeepsHardAndL1VariablesInterior)
     std::uniform_real_distribution<double> direction_dist(-3.0, 3.0);
 
     for (int sample = 0; sample < 200; ++sample) {
-        std::array<Knot, MaxN + 1> traj;
+        std::array<StageIterate<double, 1, 1, 1>, MaxN + 1> traj;
+        std::array<StageProblemData<double, 1, 0>, MaxN + 1> prob;
+        std::array<StageDirection<double, 1, 1, 1>, MaxN + 1> dir;
         for (int k = 0; k <= N; ++k) {
-            traj[k].set_zero();
             traj[k].s(0) = positive_dist(rng);
             traj[k].lam(0) = dual_dist(rng);
             traj[k].soft_s(0) = positive_dist(rng);
-            traj[k].ds(0) = direction_dist(rng);
-            traj[k].dlam(0) = direction_dist(rng);
-            traj[k].dsoft_s(0) = direction_dist(rng);
-            L1SoftConstraintModel::update_soft_constraint_weights(traj[k]);
+            dir[k].ds(0) = direction_dist(rng);
+            dir[k].dlam(0) = direction_dist(rng);
+            dir[k].dsoft_s(0) = direction_dist(rng);
+            L1SoftConstraintModel::update_soft_constraint_weights(prob[k]);
         }
 
         const double alpha
-            = fraction_to_boundary_rule<decltype(traj), L1SoftConstraintModel>(traj, N, tau);
+            = fraction_to_boundary_rule<L1SoftConstraintModel>(traj, prob, dir, N, tau);
 
         ASSERT_GE(alpha, 0.0);
         ASSERT_LE(alpha, 1.0);
 
         for (int k = 0; k <= N; ++k) {
-            const double s_new = traj[k].s(0) + alpha * traj[k].ds(0);
-            const double lam_new = traj[k].lam(0) + alpha * traj[k].dlam(0);
-            const double soft_s_new = traj[k].soft_s(0) + alpha * traj[k].dsoft_s(0);
+            const double s_new = traj[k].s(0) + alpha * dir[k].ds(0);
+            const double lam_new = traj[k].lam(0) + alpha * dir[k].dlam(0);
+            const double soft_s_new = traj[k].soft_s(0) + alpha * dir[k].dsoft_s(0);
             const double soft_dual_new = w - lam_new;
 
             EXPECT_GT(s_new, -1e-12);
@@ -312,27 +308,27 @@ TEST(PropertyRegressionTest, FractionToBoundaryKeepsHardAndL1VariablesInterior)
 
 TEST(PropertyRegressionTest, FractionToBoundaryKeepsMixedL1L2SoftDualInterior)
 {
-    using Knot = KnotPoint<double, 1, 1, 1, 0>;
     constexpr int MaxN = 0;
     constexpr int N = 0;
     constexpr double tau = 0.95;
 
-    std::array<Knot, MaxN + 1> traj;
-    traj[0].set_zero();
+    std::array<StageIterate<double, 1, 1, 1>, MaxN + 1> traj;
+    std::array<StageProblemData<double, 1, 0>, MaxN + 1> prob;
+    std::array<StageDirection<double, 1, 1, 1>, MaxN + 1> dir;
     traj[0].s(0) = 1.0;
     traj[0].lam(0) = 31.0;
     traj[0].soft_s(0) = 10.0;
-    traj[0].ds(0) = 0.0;
-    traj[0].dlam(0) = 0.0;
-    traj[0].dsoft_s(0) = -1.0;
-    MixedL1L2SoftConstraintModel::update_soft_constraint_weights(traj[0]);
+    dir[0].ds(0) = 0.0;
+    dir[0].dlam(0) = 0.0;
+    dir[0].dsoft_s(0) = -1.0;
+    MixedL1L2SoftConstraintModel::update_soft_constraint_weights(prob[0]);
 
     const double alpha
-        = fraction_to_boundary_rule<decltype(traj), MixedL1L2SoftConstraintModel>(traj, N, tau);
+        = fraction_to_boundary_rule<MixedL1L2SoftConstraintModel>(traj, prob, dir, N, tau);
 
     const double soft_dual_new = MixedL1L2SoftConstraintModel::l1_weight
-        + MixedL1L2SoftConstraintModel::l2_weight * (traj[0].soft_s(0) + alpha * traj[0].dsoft_s(0))
-        - (traj[0].lam(0) + alpha * traj[0].dlam(0));
+        + MixedL1L2SoftConstraintModel::l2_weight * (traj[0].soft_s(0) + alpha * dir[0].dsoft_s(0))
+        - (traj[0].lam(0) + alpha * dir[0].dlam(0));
 
     EXPECT_LT(alpha, 0.34) << "The mixed soft dual w1 + w2*soft_s - lam becomes nonpositive "
                               "before soft_s itself reaches zero.";
@@ -341,9 +337,6 @@ TEST(PropertyRegressionTest, FractionToBoundaryKeepsMixedL1L2SoftDualInterior)
 
 TEST(PropertyRegressionTest, AutomaticConstraintRowScalingBoundsRandomRows)
 {
-    using Knot = KnotPoint<double, ScalingPropertyModel::NX, ScalingPropertyModel::NU,
-        ScalingPropertyModel::NC, ScalingPropertyModel::NP>;
-
     SolverConfig config;
     config.constraint_row_scale_min = 1e-4;
     config.constraint_row_scale_max = 1e4;
@@ -352,19 +345,23 @@ TEST(PropertyRegressionTest, AutomaticConstraintRowScalingBoundsRandomRows)
     std::uniform_real_distribution<double> value_dist(-1000.0, 1000.0);
 
     for (int sample = 0; sample < 200; ++sample) {
-        Knot kp;
-        kp.set_zero();
+        StageIterate<double, ScalingPropertyModel::NX, ScalingPropertyModel::NU,
+            ScalingPropertyModel::NC>
+            iter;
+        StageLinearization<double, ScalingPropertyModel::NX, ScalingPropertyModel::NU,
+            ScalingPropertyModel::NC>
+            lin;
         for (int row = 0; row < ScalingPropertyModel::NC; ++row) {
-            kp.g_unscaled(row) = value_dist(rng);
+            iter.g_unscaled(row) = value_dist(rng);
             for (int col = 0; col < ScalingPropertyModel::NX; ++col) {
-                kp.C(row, col) = value_dist(rng);
+                lin.C(row, col) = value_dist(rng);
             }
             for (int col = 0; col < ScalingPropertyModel::NU; ++col) {
-                kp.D(row, col) = value_dist(rng);
+                lin.D(row, col) = value_dist(rng);
             }
 
-            const double row_norm = row_inf_norm(kp, row);
-            const double scale = detail::compute_auto_constraint_row_scale(kp, config, row);
+            const double row_norm = row_inf_norm(iter, lin, row);
+            const double scale = detail::compute_auto_constraint_row_scale(iter, lin, config, row);
 
             EXPECT_TRUE(std::isfinite(scale));
             EXPECT_GE(scale, config.constraint_row_scale_min);
@@ -377,9 +374,6 @@ TEST(PropertyRegressionTest, AutomaticConstraintRowScalingBoundsRandomRows)
 
 TEST(PropertyRegressionTest, ObjectiveGershgorinScalingBoundsRandomCurvature)
 {
-    using Knot = KnotPoint<double, ScalingPropertyModel::NX, ScalingPropertyModel::NU, 0,
-        ScalingPropertyModel::NP>;
-
     SolverConfig config;
     config.objective_scale_min = 1e-4;
     config.objective_scale_max = 1.0;
@@ -388,24 +382,23 @@ TEST(PropertyRegressionTest, ObjectiveGershgorinScalingBoundsRandomCurvature)
     std::uniform_real_distribution<double> value_dist(-1000.0, 1000.0);
 
     for (int sample = 0; sample < 200; ++sample) {
-        Knot kp;
-        kp.set_zero();
+        StageLinearization<double, ScalingPropertyModel::NX, ScalingPropertyModel::NU, 0> lin;
         for (int row = 0; row < ScalingPropertyModel::NX; ++row) {
             for (int col = 0; col < ScalingPropertyModel::NX; ++col) {
-                kp.Q(row, col) = value_dist(rng);
+                lin.Q(row, col) = value_dist(rng);
             }
         }
         for (int row = 0; row < ScalingPropertyModel::NU; ++row) {
             for (int col = 0; col < ScalingPropertyModel::NU; ++col) {
-                kp.R(row, col) = value_dist(rng);
+                lin.R(row, col) = value_dist(rng);
             }
             for (int col = 0; col < ScalingPropertyModel::NX; ++col) {
-                kp.H(row, col) = value_dist(rng);
+                lin.H(row, col) = value_dist(rng);
             }
         }
 
-        const double row_bound = objective_hessian_row_bound(kp);
-        const double scale = detail::compute_hessian_gershgorin_objective_scale(kp, config);
+        const double row_bound = objective_hessian_row_bound(lin);
+        const double scale = detail::compute_hessian_gershgorin_objective_scale(lin, config);
 
         EXPECT_TRUE(std::isfinite(scale));
         EXPECT_GE(scale, config.objective_scale_min);

@@ -6,9 +6,7 @@
 
 namespace minisolver::test {
 
-// Test-only friend for MiniSolver internals. Forward-declared in solver.h's
-// minisolver::test namespace; defined here so production code never owns these
-// private access paths.
+// Test-only friend for MiniSolver internals.
 template <typename Model, int MAX_N> struct SolverInternalAccess {
     using Solver = MiniSolver<Model, MAX_N>;
 
@@ -23,20 +21,23 @@ template <typename Model, int MAX_N> struct SolverInternalAccess {
     static double last_mu_aff(const Solver& s) { return s.context_.metrics.last_mu_aff; }
     static double last_alpha_aff(const Solver& s) { return s.context_.metrics.last_alpha_aff; }
 
+    template <typename StepArray>
     static double compute_fraction_to_boundary_primal(
-        Solver& s, const typename Solver::TrajArray& traj)
+        Solver& s, const typename Solver::TrajArray& base_traj, const StepArray& step_array)
     {
-        return s.compute_fraction_to_boundary_(traj).primal;
+        return s.compute_fraction_to_boundary_(base_traj, step_array).primal;
     }
 
+    template <typename StepArray>
     static double compute_fraction_to_boundary_dual(
-        Solver& s, const typename Solver::TrajArray& traj)
+        Solver& s, const typename Solver::TrajArray& base_traj, const StepArray& step_array)
     {
-        return s.compute_fraction_to_boundary_(traj).dual;
+        return s.compute_fraction_to_boundary_(base_traj, step_array).dual;
     }
 
+    template <typename StepArray>
     static double compute_affine_barrier_mu(Solver& s, const typename Solver::TrajArray& base,
-        const typename Solver::TrajArray& aff, double alpha_primal_aff, double alpha_dual_aff)
+        const StepArray& aff, double alpha_primal_aff, double alpha_dual_aff)
     {
         return s.compute_affine_barrier_mu_(base, aff, alpha_primal_aff, alpha_dual_aff);
     }
@@ -64,6 +65,25 @@ template <typename Model, int MAX_N> struct SolverInternalAccess {
     }
 
     static typename Solver::TrajArray& get_trajectory(Solver& s) { return s.trajectory.active(); }
+    static const typename Solver::TrajArray& get_trajectory(const Solver& s)
+    {
+        return s.trajectory.active();
+    }
+
+    static typename Solver::ProblemDataType& get_problem(Solver& s) { return s.problem_; }
+    static const typename Solver::ProblemDataType& get_problem(const Solver& s)
+    {
+        return s.problem_;
+    }
+
+    static typename Solver::LinArray& get_linearization(Solver& s) { return s.linearization_; }
+    static const typename Solver::LinArray& get_linearization(const Solver& s)
+    {
+        return s.linearization_;
+    }
+
+    static typename Solver::DirArray& get_direction(Solver& s) { return s.dir_main_; }
+    static const typename Solver::DirArray& get_direction(const Solver& s) { return s.dir_main_; }
 
     static StepResidualSummary evaluate_step_model(Solver& s, typename Solver::TrajArray& traj)
     {
@@ -96,8 +116,7 @@ template <typename Model, int MAX_N> struct SolverInternalAccess {
 
     static SolverStatus step(Solver& s) { return s.execute_solve_iteration_().status; }
 
-    static void set_linear_solver(
-        Solver& s, std::unique_ptr<RiccatiSolver<typename Solver::TrajArray, Model>> solver)
+    static void set_linear_solver(Solver& s, std::unique_ptr<RiccatiSolver<Model, MAX_N>> solver)
     {
         s.linear_solver = std::move(solver);
     }

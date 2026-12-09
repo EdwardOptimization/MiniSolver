@@ -20,8 +20,6 @@ struct InfeasibleModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = { 0.0, 0.0 };
-    static constexpr std::array<int, NC> constraint_types = { 0, 0 }; // Hard
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& /*u*/,
@@ -31,48 +29,67 @@ struct InfeasibleModel {
     }
 
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double /*dt*/)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        // Dynamics: x' = x (Static)
-        kp.f_resid(0) = kp.x(0);
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = 0.0;
-
         // Cost: x^2
-        kp.cost = kp.x(0) * kp.x(0);
-        kp.Q(0, 0) = 2.0;
-        kp.q(0) = 2.0 * kp.x(0);
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
 
         // Constraints
         // 1. x >= 2  => 2 - x <= 0  => g0 = 2 - x
         // 2. x <= 1  => x - 1 <= 0  => g1 = x - 1
-        kp.g_val(0) = 2.0 - kp.x(0);
-        kp.g_val(1) = kp.x(0) - 1.0;
-
-        // C = dg/dx
-        kp.C(0, 0) = -1.0;
-        kp.C(1, 0) = 1.0;
-
-        kp.D.setZero();
+        iter.g_unscaled(0) = T(2.0) - iter.x(0);
+        iter.g_unscaled(1) = iter.x(0) - T(1.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    // Explicit Exact/GN mapping
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute(kp, IntegratorType::EULER_EXPLICIT, 0.1);
-    }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute(kp, IntegratorType::EULER_EXPLICIT, 0.1);
-    }
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        compute(kp, type, dt);
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
     }
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double /*dt*/,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute(kp, IntegratorType::EULER_EXPLICIT, 0.1);
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(0.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setIdentity();
+        lin.H.setZero();
+        lin.C(0, 0) = T(-1.0);
+        lin.C(1, 0) = T(1.0);
+        lin.D.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(-1.0);
+        lin.C(1, 0) = T(1.0);
+        lin.D.setZero();
     }
 };
 
@@ -104,8 +121,6 @@ struct FeasibleBudgetModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = { 0.0 };
-    static constexpr std::array<int, NC> constraint_types = { 0 };
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
@@ -117,39 +132,63 @@ struct FeasibleBudgetModel {
     }
 
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-
-        kp.cost = kp.x(0) * kp.x(0) + 0.01 * kp.u(0) * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 0.02;
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.r(0) = 0.02 * kp.u(0);
-
-        kp.g_val(0) = kp.u(0) - 1.0;
-        kp.C(0, 0) = 0.0;
-        kp.D(0, 0) = 1.0;
+        iter.cost_unscaled = iter.x(0) * iter.x(0) + T(0.01) * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.u(0) - T(1.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute(kp, IntegratorType::EULER_EXPLICIT, 0.1);
-    }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute(kp, IntegratorType::EULER_EXPLICIT, 0.1);
-    }
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        compute(kp, type, dt);
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = T(-1.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
     }
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute(kp, IntegratorType::EULER_EXPLICIT, 0.1);
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r(0) = T(0.02) * iter.u(0);
+        lin.Q(0, 0) = T(2.0);
+        lin.R(0, 0) = T(0.02);
+        lin.H.setZero();
+        lin.C(0, 0) = T(0.0);
+        lin.D(0, 0) = T(1.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C.setZero();
+        lin.D.setZero();
     }
 };
 
@@ -176,8 +215,6 @@ struct NearSingularRiccatiModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u0", "u1" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
@@ -189,49 +226,104 @@ struct NearSingularRiccatiModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-        kp.B(0, 1) = 0.0;
+        iter.cost_unscaled = iter.x(0) * iter.x(0) + T(0.5) * iter.u(0) * iter.u(0)
+            - T(0.5e-9) * iter.u(1) * iter.u(1);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& /*kp*/) { }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.cost = kp.x(0) * kp.x(0) + T(0.5) * kp.u(0) * kp.u(0) - T(0.5e-9) * kp.u(1) * kp.u(1);
-        kp.Q(0, 0) = 2.0;
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.R(0, 0) = 1.0;
-        kp.R(1, 1) = -1e-9;
-        kp.r(0) = kp.u(0);
-        kp.r(1) = -1e-9 * kp.u(1);
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+        lin.B(0, 1) = T(0.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.Q(0, 0) = T(2.0);
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.R.setZero();
+        lin.R(0, 0) = T(1.0);
+        lin.R(1, 1) = T(-1e-9);
+        lin.r(0) = iter.u(0);
+        lin.r(1) = T(-1e-9) * iter.u(1);
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.R.setZero();
+        lin.r.setZero();
+        lin.H.setZero();
     }
 };
 
 struct IndefiniteStationaryModel : NearSingularRiccatiModel {
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.cost = T(0.5) * kp.u(0) * kp.u(0) - T(0.5) * kp.u(1) * kp.u(1);
-        kp.Q.setZero();
-        kp.q.setZero();
-        kp.R(0, 0) = 1.0;
-        kp.R(1, 1) = -1.0;
-        kp.r(0) = kp.u(0);
-        kp.r(1) = -kp.u(1);
+        iter.cost_unscaled = T(0.5) * iter.u(0) * iter.u(0) - T(0.5) * iter.u(1) * iter.u(1);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        compute_cost_gn(kp);
+        iter.cost_unscaled = T(0.0);
+        iter.cost = T(0.0);
+        iter.f_resid.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.Q.setZero();
+        lin.q.setZero();
+        lin.R.setZero();
+        lin.R(0, 0) = T(1.0);
+        lin.R(1, 1) = T(-1.0);
+        lin.r(0) = iter.u(0);
+        lin.r(1) = -iter.u(1);
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.Q.setZero();
+        lin.q.setZero();
+        lin.R.setZero();
+        lin.r.setZero();
+        lin.H.setZero();
     }
 };
 

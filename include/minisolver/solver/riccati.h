@@ -1,5 +1,5 @@
 #pragma once
-#include <vector>
+#include <array>
 #ifdef USE_EIGEN
 #include <Eigen/Dense>
 #endif
@@ -12,29 +12,37 @@
 
 namespace minisolver {
 
-template <typename Knot> struct RiccatiWorkspace {
-    // --- For compute_barrier_derivatives ---
-    MSDiag<double, Knot::NC> sigma_mat;
-    MSMat<double, Knot::NC, Knot::NX> temp_C;
-    MSMat<double, Knot::NC, Knot::NU> temp_D;
+template <int NU> struct QuuStageFactor {
+#ifdef USE_EIGEN
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+#endif
+    bool use_explicit_inv = true;
+    MSMat<double, NU, NU> Quu_inv;
+    MSSPDSolver<MSMat<double, NU, NU>> spd_solver;
+};
 
-    // --- For backward_pass (Riccati Step) ---
-    MSMat<double, Knot::NX, Knot::NX> VxxA;
-    MSMat<double, Knot::NX, Knot::NU> VxxB;
-    MSVec<double, Knot::NX> Vxx_d;
-    MSMat<double, Knot::NU, Knot::NU> Quu_inv; // For fast_inverse case
+template <int _NX, int _NU, int _NC, int MAX_N> struct RiccatiWorkspace {
+#ifdef USE_EIGEN
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+#endif
+    static constexpr int NX = _NX;
+    static constexpr int NU = _NU;
+    static constexpr int NC = _NC;
 
-    // --- Linear Solver ---
-    MSSPDSolver<MSMat<double, Knot::NU, Knot::NU>> spd_solver;
+    using StageWorkspace = StageRiccatiWorkspace<double, NX, NU, NC>;
 
-    RiccatiWorkspace()
-    {
-        // Pre-allocate or initialize if needed
-    }
+    std::array<StageWorkspace, MAX_N + 1> stages;
+    std::array<QuuStageFactor<NU>, MAX_N> quu_factors;
+
+    // Temporary scratch matrices for unfused backward pass
+    MSMat<double, NX, NX> VxxA;
+    MSMat<double, NX, NU> VxxB;
+    MSVec<double, NX> Vxx_d;
+
+    RiccatiWorkspace() = default;
 };
 
 namespace internal {
-    // SFINAE Helper: Detect if Model has compute_fused_riccati_step<double> static method
     template <typename T, typename = void> struct has_fused_riccati_step : std::false_type { };
 
     template <typename T>
@@ -52,35 +60,20 @@ namespace internal {
     {
         return value < min_value ? min_value : value;
     }
-}
+} // namespace internal
 
-template <typename Knot, typename ModelType>
-void compute_barrier_derivatives(Knot& kp, double mu, const minisolver::SolverConfig& config,
-    RiccatiWorkspace<Knot>& ws, const Knot* aff_kp = nullptr, const Knot* soc_kp = nullptr)
+template <typename ModelType, typename IterStage, typename ProbStage, typename LinStage,
+    typename RicStage,
+    typename AffStep = StageDirection<double, IterStage::NX, IterStage::NU, IterStage::NC>>
+void compute_barrier_derivatives(const IterStage& iter, const ProbStage& prob, const LinStage& lin,
+    RicStage& ric, double mu, const SolverConfig& config, const AffStep* aff_step = nullptr,
+    const IterStage* soc_iter = nullptr)
 {
-    (void)ws; // Suppress unused parameter warning
-    MSVec<double, Knot::NC> sigma;
-    MSVec<double, Knot::NC> grad_mod;
+    MSVec<double, IterStage::NC> grad_mod;
 
-    // SOC Residual Override.
-    // If soc_kp is provided, it contains trial/candidate nonlinear residuals.
-    // Standard IPM linearizes around x_k: g(x_k) + J dx = -residual.
-    // Usually residual = 0 (feasibility).
-    // In perturbed KKT (barrier), we target g + s = 0.
-    // r_prim = g_val + s.
-    // For SOC, we want to correct the second order error.
-    // g(x_k + dx) approx g(x_k) + J dx + 0.5 dx' H dx
-    // We want g(x_k + dx + dx_soc) = 0
-    // g(x_k + dx) + J dx_soc = 0
-    // J dx_soc = - g(x_k + dx).
-    // So we want the linear system J dx_soc = -r_soc.
-    // This means we should replace `g_val` in r_prim with `soc_kp->g_val`.
-    // The caller must seed kp.s/lam/soft_s with the point where the correction will be applied
-    // (normally the trial candidate), while keeping A/B/C/D from the active linearization.
-
-    for (int i = 0; i < Knot::NC; ++i) {
-        double s_i = kp.s(i);
-        double lam_i = kp.lam(i);
+    for (int i = 0; i < IterStage::NC; ++i) {
+        double s_i = iter.s(i);
+        double lam_i = iter.lam(i);
 
         if (s_i < config.min_barrier_slack) {
             s_i = config.min_barrier_slack;
@@ -89,71 +82,67 @@ void compute_barrier_derivatives(Knot& kp, double mu, const minisolver::SolverCo
         double sigma_val = lam_i / s_i;
 
         if (detail::hard_constraint_row<ModelType>(i)) {
-            // Hot path: hard rows use the standard barrier derivative.
-        } else if (detail::active_l1_soft_constraint<ModelType>(
-                       kp, i, config)) { // L1 or mixed L1+L2 soft row
-            const double w = kp.l1_weight(i);
-            double soft_s_i = kp.soft_s(i);
+            // Standard hard barrier derivative.
+        } else if (detail::active_l1_soft_constraint<ModelType>(prob, i, config)) {
+            const double w = prob.l1_weight(i);
+            double soft_s_i = iter.soft_s(i);
             if (soft_s_i < config.min_barrier_slack) {
                 soft_s_i = config.min_barrier_slack;
             }
             const double soft_dual_i = detail::positive_l1_soft_dual_gap(
-                detail::l1_soft_dual_gap_from_values<ModelType>(kp, i, lam_i, soft_s_i), w, config);
-            const double soft_denom_i
-                = detail::l1_soft_stationarity_denominator<ModelType>(kp, i, soft_s_i, soft_dual_i);
+                detail::l1_soft_dual_gap_from_values<ModelType>(prob, i, lam_i, soft_s_i), w,
+                config);
+            const double soft_denom_i = detail::l1_soft_stationarity_denominator<ModelType>(
+                prob, i, soft_s_i, soft_dual_i);
 
             double term_hard = s_i / lam_i;
             double term_soft = soft_s_i / soft_denom_i;
 
             sigma_val = 1.0 / (term_hard + term_soft);
-        } else { // L2 Soft (Dual Reg), including zero-weight regularization.
-            const double w = detail::effective_l2_soft_weight<ModelType>(kp, i, config);
+        } else {
+            const double w = detail::effective_l2_soft_weight<ModelType>(prob, i, config);
             sigma_val = 1.0 / (s_i / lam_i + 1.0 / w);
         }
 
-        sigma(i) = sigma_val;
+        ric.sigma(i) = sigma_val;
 
         double r_y = s_i * lam_i - mu;
-        if (aff_kp) {
-            r_y += aff_kp->ds(i) * aff_kp->dlam(i);
+        if (aff_step) {
+            r_y += aff_step->ds(i) * aff_step->dlam(i);
         }
 
-        // Primal residual base
-        double g_val_i = (soc_kp) ? soc_kp->g_val(i) : kp.g_val(i);
+        const double g_val_i = soc_iter ? soc_iter->g_val(i) : iter.g_val(i);
 
         if (detail::hard_constraint_row<ModelType>(i)) {
             double r_eq = g_val_i + s_i;
             const double term2 = r_y / s_i;
             grad_mod(i) = sigma_val * r_eq - term2 + lam_i;
-        } else if (detail::active_l1_soft_constraint<ModelType>(kp, i, config)) {
-            const double w = kp.l1_weight(i);
-            double soft_s_i = kp.soft_s(i);
+        } else if (detail::active_l1_soft_constraint<ModelType>(prob, i, config)) {
+            const double w = prob.l1_weight(i);
+            double soft_s_i = iter.soft_s(i);
             if (soft_s_i < config.min_barrier_slack) {
                 soft_s_i = config.min_barrier_slack;
             }
             const double soft_dual_i = detail::positive_l1_soft_dual_gap(
-                detail::l1_soft_dual_gap_from_values<ModelType>(kp, i, lam_i, soft_s_i), w, config);
-            const double soft_denom_i
-                = detail::l1_soft_stationarity_denominator<ModelType>(kp, i, soft_s_i, soft_dual_i);
+                detail::l1_soft_dual_gap_from_values<ModelType>(prob, i, lam_i, soft_s_i), w,
+                config);
+            const double soft_denom_i = detail::l1_soft_stationarity_denominator<ModelType>(
+                prob, i, soft_s_i, soft_dual_i);
 
             double r_eq = g_val_i + s_i - soft_s_i;
             double r_z = soft_s_i * soft_dual_i - mu;
-            if (aff_kp) {
-                double dsoft_s_i = aff_kp->dsoft_s(i);
-                double dlam_aff_i = aff_kp->dlam(i);
-                double dsoft_dual_i = -dlam_aff_i;
-                if (detail::active_l2_soft_constraint<ModelType>(kp, i)) {
-                    dsoft_dual_i += kp.l2_weight(i) * dsoft_s_i;
-                }
+            if (aff_step) {
+                const double dsoft_s_i = aff_step->dsoft_s(i);
+                const double dlam_aff_i = aff_step->dlam(i);
+                const double dsoft_dual_i = detail::l1_soft_dual_direction_from_values<ModelType>(
+                    prob, i, dlam_aff_i, dsoft_s_i);
                 r_z += dsoft_s_i * dsoft_dual_i;
             }
 
-            // Corrected Signs:
-            // grad_mod = lam + sigma * (r_eq - r_y/lam + r_z/(z + w2*soft_s))
             double term_correction = r_eq - r_y / lam_i + r_z / soft_denom_i;
             grad_mod(i) = lam_i + sigma_val * term_correction;
         } else {
-            const double w = detail::effective_l2_soft_weight<ModelType>(kp, i, config);
+            const double w = detail::effective_l2_soft_weight<ModelType>(prob, i, config);
             double r_prim_L2 = g_val_i + s_i - lam_i / w;
             const double term2 = sigma_val * (r_y / lam_i);
             grad_mod(i) = sigma_val * r_prim_L2 - term2 + lam_i;
@@ -161,78 +150,78 @@ void compute_barrier_derivatives(Knot& kp, double mu, const minisolver::SolverCo
     }
 
 #ifdef USE_CUSTOM_MATRIX
-    kp.Q_bar = kp.Q;
-    MatOps::weighted_mult_add_transA(kp.Q_bar, kp.C, sigma, kp.C);
+    ric.Q_bar = lin.Q;
+    MatOps::weighted_mult_add_transA(ric.Q_bar, lin.C, ric.sigma, lin.C);
 
-    kp.R_bar = kp.R;
-    MatOps::weighted_mult_add_transA(kp.R_bar, kp.D, sigma, kp.D);
+    ric.R_bar = lin.R;
+    MatOps::weighted_mult_add_transA(ric.R_bar, lin.D, ric.sigma, lin.D);
 
-    kp.H_bar = kp.H;
-    MatOps::weighted_mult_add_transA(kp.H_bar, kp.D, sigma, kp.C);
+    ric.H_bar = lin.H;
+    MatOps::weighted_mult_add_transA(ric.H_bar, lin.D, ric.sigma, lin.C);
 
-    kp.q_bar = kp.q;
-    MatOps::mult_add_transA_v(kp.q_bar, kp.C, grad_mod);
+    ric.q_bar = lin.q;
+    MatOps::mult_add_transA_v(ric.q_bar, lin.C, grad_mod);
 
-    kp.r_bar = kp.r;
-    MatOps::mult_add_transA_v(kp.r_bar, kp.D, grad_mod);
+    ric.r_bar = lin.r;
+    MatOps::mult_add_transA_v(ric.r_bar, lin.D, grad_mod);
 #else
-    MSDiag<double, Knot::NC> SigmaMat(sigma);
+    MSDiag<double, IterStage::NC> SigmaMat(ric.sigma);
 
-    MSMat<double, Knot::NC, Knot::NX> tempC = SigmaMat * kp.C;
-    MSMat<double, Knot::NC, Knot::NU> tempD = SigmaMat * kp.D;
+    MSMat<double, IterStage::NC, IterStage::NX> tempC = SigmaMat * lin.C;
+    MSMat<double, IterStage::NC, IterStage::NU> tempD = SigmaMat * lin.D;
 
-    kp.Q_bar.noalias() = kp.Q + kp.C.transpose() * tempC;
-    kp.R_bar.noalias() = kp.R + kp.D.transpose() * tempD;
-    kp.H_bar.noalias() = kp.H + kp.D.transpose() * tempC;
+    ric.Q_bar.noalias() = lin.Q + lin.C.transpose() * tempC;
+    ric.R_bar.noalias() = lin.R + lin.D.transpose() * tempD;
+    ric.H_bar.noalias() = lin.H + lin.D.transpose() * tempC;
 
-    kp.q_bar.noalias() = kp.q + kp.C.transpose() * grad_mod;
-    kp.r_bar.noalias() = kp.r + kp.D.transpose() * grad_mod;
+    ric.q_bar.noalias() = lin.q + lin.C.transpose() * grad_mod;
+    ric.r_bar.noalias() = lin.r + lin.D.transpose() * grad_mod;
 #endif
 }
 
-template <typename Knot, typename ModelType>
-void recover_dual_search_directions(Knot& kp, double mu, const minisolver::SolverConfig& config,
-    const Knot* soc_kp = nullptr, const Knot* aff_kp = nullptr)
+template <typename ModelType, typename IterStage, typename ProbStage, typename LinStage,
+    typename DirStage, typename AffStep = DirStage>
+void recover_dual_search_directions(const IterStage& iter, const ProbStage& prob,
+    const LinStage& lin, DirStage& dir, double mu, const SolverConfig& config,
+    const IterStage* soc_iter = nullptr, const AffStep* aff_step = nullptr)
 {
-    // Use soc_kp->g_val if available. The caller is responsible for seeding kp.s/lam/soft_s
-    // with the correction application point so recovered ds/dlam/dsoft_s are consistent with
-    // candidate += d_soc.
+    MSVec<double, IterStage::NC> constraint_step = lin.C * dir.dx + lin.D * dir.du;
 
-    MSVec<double, Knot::NC> constraint_step = kp.C * kp.dx + kp.D * kp.du;
-
-    for (int i = 0; i < Knot::NC; ++i) {
-        double s_i = kp.s(i);
+    for (int i = 0; i < IterStage::NC; ++i) {
+        double s_i = iter.s(i);
         if (s_i < config.min_barrier_slack) {
             s_i = config.min_barrier_slack;
         }
 
-        double lam_i = kp.lam(i);
+        double lam_i = iter.lam(i);
         if (lam_i < config.min_barrier_slack) {
             lam_i = config.min_barrier_slack;
         }
         double r_y = s_i * lam_i - mu;
-        if (aff_kp) {
-            r_y += aff_kp->ds(i) * aff_kp->dlam(i);
+        if (aff_step) {
+            r_y += aff_step->ds(i) * aff_step->dlam(i);
         }
 
-        double g_val_i = (soc_kp) ? soc_kp->g_val(i) : kp.g_val(i);
+        const double g_val_i = soc_iter ? soc_iter->g_val(i) : iter.g_val(i);
 
-        if (detail::hard_constraint_row<ModelType>(i)) { // Hard
+        if (detail::hard_constraint_row<ModelType>(i)) {
             double r_prim = g_val_i + s_i;
             double term_rhs = -r_y + lam_i * (r_prim + constraint_step(i));
 
-            kp.dlam(i) = (1.0 / s_i) * term_rhs;
-            kp.ds(i) = -r_prim - constraint_step(i);
-        } else if (detail::active_l1_soft_constraint<ModelType>(kp, i, config)) { // L1 Soft
-            const double w = kp.l1_weight(i);
-            double soft_s_i = kp.soft_s(i);
+            dir.dlam(i) = (1.0 / s_i) * term_rhs;
+            dir.ds(i) = -r_prim - constraint_step(i);
+            dir.dsoft_s(i) = 0.0;
+        } else if (detail::active_l1_soft_constraint<ModelType>(prob, i, config)) {
+            const double w = prob.l1_weight(i);
+            double soft_s_i = iter.soft_s(i);
             if (soft_s_i < config.min_barrier_slack) {
                 soft_s_i = config.min_barrier_slack;
             }
             const double soft_dual_i = detail::positive_l1_soft_dual_gap(
-                detail::l1_soft_dual_gap_from_values<ModelType>(kp, i, lam_i, soft_s_i), w, config);
-            const double soft_denom_i
-                = detail::l1_soft_stationarity_denominator<ModelType>(kp, i, soft_s_i, soft_dual_i);
+                detail::l1_soft_dual_gap_from_values<ModelType>(prob, i, lam_i, soft_s_i), w,
+                config);
+            const double soft_denom_i = detail::l1_soft_stationarity_denominator<ModelType>(
+                prob, i, soft_s_i, soft_dual_i);
 
             double term_hard = s_i / lam_i;
             double term_soft = soft_s_i / soft_denom_i;
@@ -240,31 +229,28 @@ void recover_dual_search_directions(Knot& kp, double mu, const minisolver::Solve
 
             double r_eq = g_val_i + s_i - soft_s_i;
             double r_z = soft_s_i * soft_dual_i - mu;
-            if (aff_kp) {
-                double dsoft_dual_i = -aff_kp->dlam(i);
-                if (detail::active_l2_soft_constraint<ModelType>(kp, i)) {
-                    dsoft_dual_i += kp.l2_weight(i) * aff_kp->dsoft_s(i);
-                }
-                r_z += aff_kp->dsoft_s(i) * dsoft_dual_i;
+            if (aff_step) {
+                const double dsoft_dual_i = detail::l1_soft_dual_direction_from_values<ModelType>(
+                    prob, i, aff_step->dlam(i), aff_step->dsoft_s(i));
+                r_z += aff_step->dsoft_s(i) * dsoft_dual_i;
             }
 
-            // Corrected Signs for dlam recovery
-            // dlam = sigma * (C dx + r_eq - r_y/lam + r_z/(z + w2*soft_s))
             double eff_r = r_eq - r_y / lam_i + r_z / soft_denom_i;
 
             double dlam = sigma_val * (constraint_step(i) + eff_r);
-            kp.dlam(i) = dlam;
+            dir.dlam(i) = dlam;
 
-            kp.ds(i) = (-r_y - s_i * dlam) / lam_i;
-            kp.dsoft_s(i) = -(r_z - soft_s_i * dlam) / soft_denom_i;
-        } else { // L2 Soft
-            const double w = detail::effective_l2_soft_weight<ModelType>(kp, i, config);
+            dir.ds(i) = (-r_y - s_i * dlam) / lam_i;
+            dir.dsoft_s(i) = -(r_z - soft_s_i * dlam) / soft_denom_i;
+        } else {
+            const double w = detail::effective_l2_soft_weight<ModelType>(prob, i, config);
             double r_prim_L2 = g_val_i + s_i - lam_i / w;
             double term_rhs = -r_y + lam_i * (r_prim_L2 + constraint_step(i));
             double factor = 1.0 / (s_i + lam_i / w);
 
-            kp.dlam(i) = factor * term_rhs;
-            kp.ds(i) = -r_prim_L2 - constraint_step(i) + kp.dlam(i) / w;
+            dir.dlam(i) = factor * term_rhs;
+            dir.ds(i) = -r_prim_L2 - constraint_step(i) + dir.dlam(i) / w;
+            dir.dsoft_s(i) = 0.0;
         }
     }
 }
@@ -272,23 +258,17 @@ void recover_dual_search_directions(Knot& kp, double mu, const minisolver::Solve
 template <typename MatrixType>
 bool fast_inverse(const MatrixType& A, MatrixType& A_inv, double epsilon = 1e-9)
 {
-    // Safe dimension check compatible with C++17
     constexpr int ROWS = MatrixType::RowsAtCompileTime;
 
-    // --- Case 1: 1x1 Matrix ---
     if constexpr (ROWS == 1) {
         double val = A(0, 0);
-        // This fast path is only valid for SPD matrices.
         if (val <= epsilon) {
             return false;
         }
         A_inv(0, 0) = 1.0 / val;
         return true;
-    }
-    // --- Case 2: 2x2 Matrix ---
-    else if constexpr (ROWS == 2) {
+    } else if constexpr (ROWS == 2) {
         double det = A(0, 0) * A(1, 1) - A(0, 1) * A(1, 0);
-        // SPD check via leading principal minors (Sylvester criterion for symmetric matrices).
         if (A(0, 0) <= epsilon) {
             return false;
         }
@@ -302,15 +282,11 @@ bool fast_inverse(const MatrixType& A, MatrixType& A_inv, double epsilon = 1e-9)
         A_inv(1, 0) = -A(1, 0) * inv_det;
         A_inv(1, 1) = A(0, 0) * inv_det;
         return true;
-    }
-    // --- Case 3: 3x3 Matrix (Optional, high performance) ---
-    else if constexpr (ROWS == 3) {
-        // Sarrus Rule or Expansion by minors
+    } else if constexpr (ROWS == 3) {
         double A00 = A(0, 0), A01 = A(0, 1), A02 = A(0, 2);
         double A10 = A(1, 0), A11 = A(1, 1), A12 = A(1, 2);
         double A20 = A(2, 0), A21 = A(2, 1), A22 = A(2, 2);
 
-        // SPD check via leading principal minors (Sylvester criterion for symmetric matrices).
         if (A00 <= epsilon) {
             return false;
         }
@@ -339,146 +315,118 @@ bool fast_inverse(const MatrixType& A, MatrixType& A_inv, double epsilon = 1e-9)
         A_inv(2, 1) = (A01 * A20 - A00 * A21) * inv_det;
         A_inv(2, 2) = (A00 * A11 - A01 * A10) * inv_det;
         return true;
-    }
-    // --- Case 4: General N > 3 (Fallback) ---
-    else {
+    } else {
         return MatOps::cholesky_solve(A, MatrixType::Identity(), A_inv);
     }
 }
 
-template <typename TrajVector, typename ModelType>
-LinearSolveResult cpu_serial_solve(TrajVector& traj, int N, double mu, double reg,
-    minisolver::InertiaStrategy strategy, const minisolver::SolverConfig& config,
-    RiccatiWorkspace<typename TrajVector::value_type>& ws, const TrajVector* affine_traj = nullptr,
-    const TrajVector* soc_traj = nullptr)
+template <typename ModelType, int MAX_N, typename IterArray, typename ProbArray, typename LinArray,
+    typename DirArray, typename AffArray = DirArray>
+LinearSolveResult cpu_serial_solve(const IterArray& traj, const ProbArray& prob_stages,
+    const LinArray& lin, DirArray& dir_out, int N, double mu, double reg, InertiaStrategy strategy,
+    const SolverConfig& config,
+    RiccatiWorkspace<ModelType::NX, ModelType::NU, ModelType::NC, MAX_N>& ws,
+    const AffArray* affine_dir = nullptr, const IterArray* soc_traj = nullptr)
 {
-    using Knot = typename TrajVector::value_type;
+    constexpr int NX = ModelType::NX;
+    constexpr int NU = ModelType::NU;
+    using IterStage = typename IterArray::value_type;
+    using AffStep = typename AffArray::value_type;
+
     LinearSolveResult result { true };
 
     for (int k = 0; k <= N; ++k) {
-        const Knot* aff_kp = (affine_traj) ? &((*affine_traj)[k]) : nullptr;
-        const Knot* soc_kp = (soc_traj) ? &((*soc_traj)[k]) : nullptr;
-        compute_barrier_derivatives<Knot, ModelType>(traj[k], mu, config, ws, aff_kp, soc_kp);
+        const AffStep* aff_step = affine_dir ? &((*affine_dir)[k]) : nullptr;
+        const IterStage* soc_iter = soc_traj ? &((*soc_traj)[k]) : nullptr;
+        compute_barrier_derivatives<ModelType>(
+            traj[k], prob_stages[k], lin[k], ws.stages[k], mu, config, aff_step, soc_iter);
     }
 
-    MSVec<double, Knot::NX> Vx = traj[N].q_bar;
-    MSMat<double, Knot::NX, Knot::NX> Vxx = traj[N].Q_bar;
-
-    for (int i = 0; i < Knot::NX; ++i) {
+    MSVec<double, NX> Vx = ws.stages[N].q_bar;
+    MSMat<double, NX, NX> Vxx = ws.stages[N].Q_bar;
+    for (int i = 0; i < NX; ++i) {
         Vxx(i, i) += reg;
     }
+    ws.stages[N].Vxx = Vxx;
 
     for (int k = N - 1; k >= 0; --k) {
-        auto& kp = traj[k];
+        const auto& l = lin[k];
+        auto& ric = ws.stages[k];
+        auto& qfactor = ws.quu_factors[k];
         bool used_fused_kernel = false;
 
-        // [FUSED KERNEL OPTIMIZATION]
         if constexpr (internal::has_fused_riccati_step<ModelType>::value) {
             if (internal::is_fused_riccati_integrator_compatible<ModelType>(config.integrator)) {
-                // Fused-kernel contract: add the nominal A^T*Vxx*A, B^T*Vxx*B,
-                // B^T*Vxx*A, A^T*Vx and B^T*Vx terms. Defect-correction
-                // gradients are applied below because they depend on runtime
-                // multiple-shooting residuals, not just the generated model.
-                ModelType::compute_fused_riccati_step(Vxx, Vx, kp);
+                ModelType::compute_fused_riccati_step(Vxx, Vx, l, ric);
                 used_fused_kernel = true;
 
-                // If defect correction is enabled, apply the additional defect term
                 if (config.enable_defect_correction) {
-                    MSVec<double, Knot::NX> defect;
-                    if (soc_traj) {
-                        defect = (*soc_traj)[k].f_resid - (*soc_traj)[k + 1].x;
-                    } else {
-                        defect = kp.f_resid - traj[k + 1].x;
-                    }
-
-                    // Vxx * defect
-                    MSVec<double, Knot::NX> Vxx_d = Vxx * defect;
-
-                    // Add A^T * Vxx_d and B^T * Vxx_d to gradients
-                    MatOps::mult_add_transA_v(kp.q_bar, kp.A, Vxx_d);
-                    MatOps::mult_add_transA_v(kp.r_bar, kp.B, Vxx_d);
+                    MSVec<double, NX> defect = soc_traj
+                        ? ((*soc_traj)[k].f_resid - (*soc_traj)[k + 1].x)
+                        : (traj[k].f_resid - traj[k + 1].x);
+                    MSVec<double, NX> Vxx_d = Vxx * defect;
+                    MatOps::mult_add_transA_v(ric.q_bar, l.A, Vxx_d);
+                    MatOps::mult_add_transA_v(ric.r_bar, l.B, Vxx_d);
                 }
             }
         }
 
         if (!used_fused_kernel) {
-            // [LEGACY / SEPARATE KERNEL PATH]
-            // In-place updates for Riccati backward pass
-            // Use kp.Q_bar as accumulator for Qxx
-            // Use kp.R_bar as accumulator for Quu
-            // Use kp.H_bar as accumulator for Qux
-
-            // [OPTIMIZED] Use Workspace for temporary matrices
-            ws.VxxA.noalias() = Vxx * kp.A;
-            ws.VxxB.noalias() = Vxx * kp.B;
+            ws.VxxA.noalias() = Vxx * l.A;
+            ws.VxxB.noalias() = Vxx * l.B;
 
             if (config.enable_defect_correction) {
-                // Defect correction
-                MSVec<double, Knot::NX> defect;
-                if (soc_traj) {
-                    defect = (*soc_traj)[k].f_resid - (*soc_traj)[k + 1].x;
-                } else {
-                    defect = kp.f_resid - traj[k + 1].x;
-                }
-
+                MSVec<double, NX> defect = soc_traj
+                    ? ((*soc_traj)[k].f_resid - (*soc_traj)[k + 1].x)
+                    : (traj[k].f_resid - traj[k + 1].x);
                 ws.Vxx_d = Vxx * defect;
 
-                // Update Gradient Qx (kp.q_bar) and Qu (kp.r_bar) in-place
-                // kp.q_bar += A^T * Vx
-                MatOps::mult_add_transA_v(kp.q_bar, kp.A, Vx);
-                MatOps::mult_add_transA_v(kp.q_bar, kp.A, ws.Vxx_d);
+                MatOps::mult_add_transA_v(ric.q_bar, l.A, Vx);
+                MatOps::mult_add_transA_v(ric.q_bar, l.A, ws.Vxx_d);
 
-                MatOps::mult_add_transA_v(kp.r_bar, kp.B, Vx);
-                MatOps::mult_add_transA_v(kp.r_bar, kp.B, ws.Vxx_d);
+                MatOps::mult_add_transA_v(ric.r_bar, l.B, Vx);
+                MatOps::mult_add_transA_v(ric.r_bar, l.B, ws.Vxx_d);
             } else {
-                // Update Gradient Qx (kp.q_bar) and Qu (kp.r_bar) in-place
-                MatOps::mult_add_transA_v(kp.q_bar, kp.A, Vx);
-                MatOps::mult_add_transA_v(kp.r_bar, kp.B, Vx);
+                MatOps::mult_add_transA_v(ric.q_bar, l.A, Vx);
+                MatOps::mult_add_transA_v(ric.r_bar, l.B, Vx);
             }
 
-            // Update Hessian Qxx (kp.Q_bar), Quu (kp.R_bar), Qux (kp.H_bar) in-place
-            MatOps::mult_add_transA(kp.Q_bar, kp.A, ws.VxxA);
-            MatOps::mult_add_transA(kp.R_bar, kp.B, ws.VxxB);
-            MatOps::mult_add_transA(kp.H_bar, kp.B, ws.VxxA);
-        } // End of Legacy Path
+            MatOps::mult_add_transA(ric.Q_bar, l.A, ws.VxxA);
+            MatOps::mult_add_transA(ric.R_bar, l.B, ws.VxxB);
+            MatOps::mult_add_transA(ric.H_bar, l.B, ws.VxxA);
+        }
 
-        if (strategy == minisolver::InertiaStrategy::REGULARIZATION) {
-            for (int i = 0; i < Knot::NU; ++i) {
-                kp.R_bar(i, i) += reg;
+        if (strategy == InertiaStrategy::REGULARIZATION) {
+            for (int i = 0; i < NU; ++i) {
+                ric.R_bar(i, i) += reg;
             }
         } else {
-            for (int i = 0; i < Knot::NU; ++i) {
-                kp.R_bar(i, i) += config.reg_min;
+            for (int i = 0; i < NU; ++i) {
+                ric.R_bar(i, i) += config.reg_min;
             }
         }
 
-        if (strategy == minisolver::InertiaStrategy::REGULARIZATION && Knot::NU <= 3) {
-            // Fast path: small dense Quu inversion. Requires SPD.
-            // Fallback: near-semidefinite Quu may freeze a minimal set of singular control
-            // dimensions and solve only in an SPD principal subspace. Genuine negative curvature
-            // must fail this attempt so the outer route can increase regularization.
-            bool inv_ok = fast_inverse(kp.R_bar, ws.Quu_inv, config.singular_threshold);
+        if (strategy == InertiaStrategy::REGULARIZATION && NU <= 3) {
+            qfactor.use_explicit_inv = true;
+            bool inv_ok = fast_inverse(ric.R_bar, qfactor.Quu_inv, config.singular_threshold);
             if (!inv_ok) {
-                ws.Quu_inv = kp.R_bar;
-                for (int i = 0; i < Knot::NU; ++i) {
-                    ws.Quu_inv(i, i) += config.singular_threshold;
+                qfactor.Quu_inv = ric.R_bar;
+                for (int i = 0; i < NU; ++i) {
+                    qfactor.Quu_inv(i, i) += config.singular_threshold;
                 }
-                ws.spd_solver.compute(ws.Quu_inv);
-                if (!MatOps::is_spd_solver_success(ws.spd_solver)) {
+                qfactor.spd_solver.compute(qfactor.Quu_inv);
+                if (!MatOps::is_spd_solver_success(qfactor.spd_solver)) {
                     return { false };
                 }
 
                 bool used_freeze_fallback = false;
-                MatOps::setZero(ws.Quu_inv);
+                MatOps::setZero(qfactor.Quu_inv);
 
-                if constexpr (Knot::NU == 1) {
-                    // fast_inverse already checked SPD (A00 > eps).
+                if constexpr (NU == 1) {
                     inv_ok = false;
-                } else if constexpr (Knot::NU == 2) {
-                    const double a00 = kp.R_bar(0, 0);
-                    const double a11 = kp.R_bar(1, 1);
-
-                    // Choose the strongest SPD 1x1 principal block.
+                } else if constexpr (NU == 2) {
+                    const double a00 = ric.R_bar(0, 0);
+                    const double a11 = ric.R_bar(1, 1);
                     int keep = -1;
                     double best = config.singular_threshold;
                     if (a00 > best) {
@@ -489,36 +437,32 @@ LinearSolveResult cpu_serial_solve(TrajVector& traj, int N, double mu, double re
                         best = a11;
                         keep = 1;
                     }
-
                     if (keep >= 0) {
-                        ws.Quu_inv(keep, keep) = 1.0 / ((keep == 0) ? a00 : a11);
+                        qfactor.Quu_inv(keep, keep) = 1.0 / ((keep == 0) ? a00 : a11);
                         inv_ok = true;
                         used_freeze_fallback = true;
                     }
-                } else if constexpr (Knot::NU == 3) {
+                } else if constexpr (NU == 3) {
                     auto is_spd_2x2 = [&](int i, int j) -> bool {
-                        const double aii = kp.R_bar(i, i);
-                        const double ajj = kp.R_bar(j, j);
-                        const double aij = kp.R_bar(i, j);
-                        const double aji = kp.R_bar(j, i);
+                        const double aii = ric.R_bar(i, i);
+                        const double ajj = ric.R_bar(j, j);
+                        const double aij = ric.R_bar(i, j);
+                        const double aji = ric.R_bar(j, i);
                         const double det = aii * ajj - aij * aji;
                         return (aii > config.singular_threshold)
                             && (det > config.singular_threshold);
                     };
-
                     auto det_2x2 = [&](int i, int j) -> double {
-                        const double aii = kp.R_bar(i, i);
-                        const double ajj = kp.R_bar(j, j);
-                        const double aij = kp.R_bar(i, j);
-                        const double aji = kp.R_bar(j, i);
+                        const double aii = ric.R_bar(i, i);
+                        const double ajj = ric.R_bar(j, j);
+                        const double aij = ric.R_bar(i, j);
+                        const double aji = ric.R_bar(j, i);
                         return aii * ajj - aij * aji;
                     };
 
                     int keep_i = -1;
                     int keep_j = -1;
                     double best_det = config.singular_threshold;
-
-                    // Prefer keeping a 2D SPD principal block if possible (freeze only 1 dim).
                     for (int i = 0; i < 3; ++i) {
                         for (int j = i + 1; j < 3; ++j) {
                             if (!is_spd_2x2(i, j)) {
@@ -536,32 +480,31 @@ LinearSolveResult cpu_serial_solve(TrajVector& traj, int N, double mu, double re
                     if (keep_i >= 0) {
                         const int i = keep_i;
                         const int j = keep_j;
-                        const double aii = kp.R_bar(i, i);
-                        const double ajj = kp.R_bar(j, j);
-                        const double aij = kp.R_bar(i, j);
-                        const double aji = kp.R_bar(j, i);
+                        const double aii = ric.R_bar(i, i);
+                        const double ajj = ric.R_bar(j, j);
+                        const double aij = ric.R_bar(i, j);
+                        const double aji = ric.R_bar(j, i);
                         const double det = aii * ajj - aij * aji;
                         const double inv_det = 1.0 / det;
 
-                        ws.Quu_inv(i, i) = ajj * inv_det;
-                        ws.Quu_inv(i, j) = -aij * inv_det;
-                        ws.Quu_inv(j, i) = -aji * inv_det;
-                        ws.Quu_inv(j, j) = aii * inv_det;
+                        qfactor.Quu_inv(i, i) = ajj * inv_det;
+                        qfactor.Quu_inv(i, j) = -aij * inv_det;
+                        qfactor.Quu_inv(j, i) = -aji * inv_det;
+                        qfactor.Quu_inv(j, j) = aii * inv_det;
                         inv_ok = true;
                         used_freeze_fallback = true;
                     } else {
-                        // Otherwise, fall back to the strongest SPD 1x1 principal block.
                         int keep = -1;
                         double best = config.singular_threshold;
                         for (int i = 0; i < 3; ++i) {
-                            const double aii = kp.R_bar(i, i);
+                            const double aii = ric.R_bar(i, i);
                             if (aii > best) {
                                 best = aii;
                                 keep = i;
                             }
                         }
                         if (keep >= 0) {
-                            ws.Quu_inv(keep, keep) = 1.0 / kp.R_bar(keep, keep);
+                            qfactor.Quu_inv(keep, keep) = 1.0 / ric.R_bar(keep, keep);
                             inv_ok = true;
                             used_freeze_fallback = true;
                         }
@@ -577,136 +520,107 @@ LinearSolveResult cpu_serial_solve(TrajVector& traj, int N, double mu, double re
                 }
             }
 
-            kp.d.noalias() = -ws.Quu_inv * kp.r_bar; // Qu is in kp.r_bar
-            kp.K.noalias() = -ws.Quu_inv * kp.H_bar; // Qux is in kp.H_bar
+            ric.d.noalias() = -qfactor.Quu_inv * ric.r_bar;
+            ric.K.noalias() = -qfactor.Quu_inv * ric.H_bar;
         } else {
-            // [General Path] "Factorize Once, Solve Twice"
+            qfactor.use_explicit_inv = false;
+            qfactor.spd_solver.compute(ric.R_bar);
 
-            // 1. Try to factorize the matrix
-            // Use the solver in workspace, do not call is_pos_def
-            ws.spd_solver.compute(kp.R_bar);
-
-            // 2. Check the factorization result
-            if (!MatOps::is_spd_solver_success(ws.spd_solver)) {
-
-                // Failure handling A: Directly return false
-                if (strategy == minisolver::InertiaStrategy::REGULARIZATION) {
-                    // Try the last chance: unified regularization
-                    for (int i = 0; i < Knot::NU; ++i) {
-                        kp.R_bar(i, i) += config.regularization_step; // e.g. 1e-6
+            if (!MatOps::is_spd_solver_success(qfactor.spd_solver)) {
+                if (strategy == InertiaStrategy::REGULARIZATION) {
+                    for (int i = 0; i < NU; ++i) {
+                        ric.R_bar(i, i) += config.regularization_step;
                     }
-
-                    ws.spd_solver.compute(kp.R_bar);
-                    if (!MatOps::is_spd_solver_success(ws.spd_solver)) {
-                        return { false }; // Give up
-                    }
-                }
-
-                // Failure handling B: Try to fix (Ignore Singular)
-                if (strategy == minisolver::InertiaStrategy::IGNORE_SINGULAR) {
-                    bool fixed = false;
-                    for (int i = 0; i < Knot::NU; ++i) {
-                        if (kp.R_bar(i, i) < config.singular_threshold) {
-                            kp.R_bar(i, i) += config.huge_penalty;
-                            fixed = true;
-                        }
-                    }
-
-                    // If no element is below the threshold but factorization still fails
-                    // (for example, a non-diagonally-dominant matrix), or the corrected matrix
-                    // needs to be re-factorized:
-                    if (fixed) {
-                        // Re-factorize the corrected matrix (Retry Factorization)
-                        ws.spd_solver.compute(kp.R_bar);
-                        if (!MatOps::is_spd_solver_success(ws.spd_solver)) {
-                            return { false };
-                        }
-                    } else {
-                        // The matrix is not positive definite, but the diagonal elements are all
-                        // greater than the threshold, indicating a structural problem that cannot
-                        // be simply fixed
+                    qfactor.spd_solver.compute(ric.R_bar);
+                    if (!MatOps::is_spd_solver_success(qfactor.spd_solver)) {
                         return { false };
                     }
                 }
 
-                // Failure handling C: Saturate sub-floor diagonal entries.
-                // Clamp R_bar(i,i) up to max(reg, reg_min). If the matrix is still
-                // not SPD (off-diagonal-driven indefiniteness), fall back to a
-                // uniform regularization sweep.
-                if (strategy == minisolver::InertiaStrategy::SATURATION) {
-                    const double sat_floor = (reg > config.reg_min) ? reg : config.reg_min;
-                    for (int i = 0; i < Knot::NU; ++i) {
-                        if (kp.R_bar(i, i) < sat_floor) {
-                            kp.R_bar(i, i) = sat_floor;
+                if (strategy == InertiaStrategy::IGNORE_SINGULAR) {
+                    bool fixed = false;
+                    for (int i = 0; i < NU; ++i) {
+                        if (ric.R_bar(i, i) < config.singular_threshold) {
+                            ric.R_bar(i, i) += config.huge_penalty;
+                            fixed = true;
                         }
                     }
-                    ws.spd_solver.compute(kp.R_bar);
-                    if (!MatOps::is_spd_solver_success(ws.spd_solver)) {
-                        for (int i = 0; i < Knot::NU; ++i) {
-                            kp.R_bar(i, i) += config.regularization_step;
+                    if (fixed) {
+                        qfactor.spd_solver.compute(ric.R_bar);
+                        if (!MatOps::is_spd_solver_success(qfactor.spd_solver)) {
+                            return { false };
                         }
-                        ws.spd_solver.compute(kp.R_bar);
-                        if (!MatOps::is_spd_solver_success(ws.spd_solver)) {
+                    } else {
+                        return { false };
+                    }
+                }
+
+                if (strategy == InertiaStrategy::SATURATION) {
+                    const double sat_floor = (reg > config.reg_min) ? reg : config.reg_min;
+                    for (int i = 0; i < NU; ++i) {
+                        if (ric.R_bar(i, i) < sat_floor) {
+                            ric.R_bar(i, i) = sat_floor;
+                        }
+                    }
+                    qfactor.spd_solver.compute(ric.R_bar);
+                    if (!MatOps::is_spd_solver_success(qfactor.spd_solver)) {
+                        for (int i = 0; i < NU; ++i) {
+                            ric.R_bar(i, i) += config.regularization_step;
+                        }
+                        qfactor.spd_solver.compute(ric.R_bar);
+                        if (!MatOps::is_spd_solver_success(qfactor.spd_solver)) {
                             return { false };
                         }
                     }
                 }
             }
 
-            // Here spd_solver has stored the successful factorization result.
-            // Now directly solve, no need to compute again
+            ric.d = -ric.r_bar;
+            MatOps::solve_spd_inplace(qfactor.spd_solver, ric.d);
 
-            // 3. Solve Quu * d = -Qu
-            kp.d = -kp.r_bar;
-            MatOps::solve_spd_inplace(ws.spd_solver, kp.d);
-
-            // 4. Solve Quu * K = -Qux
-            kp.K = -kp.H_bar;
-            MatOps::solve_spd_inplace(ws.spd_solver, kp.K);
+            ric.K = -ric.H_bar;
+            MatOps::solve_spd_inplace(qfactor.spd_solver, ric.K);
         }
 
-        Vx = kp.q_bar;
-        MatOps::mult_add_transA_v(Vx, kp.H_bar, kp.d);
+        Vx = ric.q_bar;
+        MatOps::mult_add_transA_v(Vx, ric.H_bar, ric.d);
 
-        Vxx = kp.Q_bar;
-        MatOps::mult_add_transA(Vxx, kp.H_bar, kp.K);
+        Vxx = ric.Q_bar;
+        MatOps::mult_add_transA(Vxx, ric.H_bar, ric.K);
         MatOps::symmetrize(Vxx);
-        for (int i = 0; i < Knot::NX; ++i) {
+        for (int i = 0; i < NX; ++i) {
             Vxx(i, i) += reg;
         }
+        ric.Vxx = Vxx;
     }
 
-    traj[0].dx.setZero();
+    dir_out[0].dx.setZero();
 
     for (int k = 0; k < N; ++k) {
-        auto& kp = traj[k];
-        kp.du.noalias() = kp.K * kp.dx + kp.d;
+        const auto& ric = ws.stages[k];
+        const auto& l = lin[k];
+        dir_out[k].du.noalias() = ric.K * dir_out[k].dx + ric.d;
 
-        MSVec<double, Knot::NX> defect;
-        if (soc_traj) {
-            defect = (*soc_traj)[k].f_resid - (*soc_traj)[k + 1].x;
-        } else {
-            defect = kp.f_resid - traj[k + 1].x;
-        }
+        MSVec<double, NX> defect = soc_traj ? ((*soc_traj)[k].f_resid - (*soc_traj)[k + 1].x)
+                                            : (traj[k].f_resid - traj[k + 1].x);
 
-        traj[k + 1].dx.noalias() = kp.A * kp.dx;
-        MatOps::mult_add(traj[k + 1].dx, kp.B, kp.du);
-        traj[k + 1].dx += defect;
+        dir_out[k + 1].dx.noalias() = l.A * dir_out[k].dx;
+        MatOps::mult_add(dir_out[k + 1].dx, l.B, dir_out[k].du);
+        dir_out[k + 1].dx += defect;
 
-        const Knot* soc_kp = (soc_traj) ? &((*soc_traj)[k]) : nullptr;
-        const Knot* aff_kp = (affine_traj) ? &((*affine_traj)[k]) : nullptr;
-        recover_dual_search_directions<Knot, ModelType>(kp, mu, config, soc_kp, aff_kp);
+        const IterStage* soc_iter = soc_traj ? &((*soc_traj)[k]) : nullptr;
+        const AffStep* aff_step = affine_dir ? &((*affine_dir)[k]) : nullptr;
+        recover_dual_search_directions<ModelType>(
+            traj[k], prob_stages[k], l, dir_out[k], mu, config, soc_iter, aff_step);
     }
 
-    // The forward sweep above only writes traj[k].du for k=0..N-1; traj[N].du
-    // is whatever the previous solve / setZero left behind. Terminal dual
-    // recovery uses constraint_step = C·dx + D·du and would otherwise propagate
-    // that stale du through D[N] into dlam[N] / ds[N].
-    traj[N].du.setZero();
-    const Knot* soc_kp_N = (soc_traj) ? &((*soc_traj)[N]) : nullptr;
-    const Knot* aff_kp_N = (affine_traj) ? &((*affine_traj)[N]) : nullptr;
-    recover_dual_search_directions<Knot, ModelType>(traj[N], mu, config, soc_kp_N, aff_kp_N);
+    dir_out[N].du.setZero();
+    const IterStage* soc_iter_N = soc_traj ? &((*soc_traj)[N]) : nullptr;
+    const AffStep* aff_step_N = affine_dir ? &((*affine_dir)[N]) : nullptr;
+    recover_dual_search_directions<ModelType>(
+        traj[N], prob_stages[N], lin[N], dir_out[N], mu, config, soc_iter_N, aff_step_N);
 
     return result;
 }
-}
+
+} // namespace minisolver

@@ -36,36 +36,53 @@ template <int Scale> struct EquivalentConstraintScaleModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        const T physical_residual = iter.x(0) - static_cast<T>(1.0);
+        iter.g_unscaled(0) = physical_residual;
+        iter.g_unscaled(1) = static_cast<T>(Scale) * physical_residual;
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        const T physical_residual = kp.x(0) - static_cast<T>(1.0);
-        kp.g_val(0) = physical_residual;
-        kp.g_val(1) = static_cast<T>(Scale) * physical_residual;
-        kp.C(0, 0) = 1.0;
-        kp.C(1, 0) = static_cast<T>(Scale);
-        kp.D.setZero();
+        eval_stage_values(iter, prob);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = kp.x(0) * kp.x(0);
-        kp.q(0) = static_cast<T>(2.0) * kp.x(0);
-        kp.r.setZero();
-        kp.Q(0, 0) = 2.0;
-        kp.R.setIdentity();
-        kp.H.setZero();
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.C(0, 0) = 1.0;
+        lin.C(1, 0) = static_cast<T>(Scale);
+        lin.D.setZero();
+        lin.q(0) = static_cast<T>(2.0) * iter.x(0);
+        lin.r.setZero();
+        lin.Q(0, 0) = 2.0;
+        lin.R.setIdentity();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -92,32 +109,46 @@ struct LargeObjectiveCurvatureModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        iter.cost_unscaled = static_cast<T>(50.0) * iter.x(0) * iter.x(0)
+            + static_cast<T>(12.5) * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        (void)kp;
+        eval_stage_values(iter, prob);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost
-            = static_cast<T>(50.0) * kp.x(0) * kp.x(0) + static_cast<T>(12.5) * kp.u(0) * kp.u(0);
-        kp.q(0) = static_cast<T>(100.0) * kp.x(0);
-        kp.r(0) = static_cast<T>(25.0) * kp.u(0);
-        kp.Q(0, 0) = 100.0;
-        kp.R(0, 0) = 25.0;
-        kp.H.setZero();
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.q(0) = static_cast<T>(100.0) * iter.x(0);
+        lin.r(0) = static_cast<T>(25.0) * iter.u(0);
+        lin.Q(0, 0) = 100.0;
+        lin.R(0, 0) = 25.0;
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -143,47 +174,52 @@ struct ObjectiveScalingEquivalenceModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid(0) = kp.u(0);
-        kp.A.setZero();
-        kp.B(0, 0) = T(1.0);
+        iter.cost_unscaled = T(0.5) * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        (void)kp;
+        const T error = iter.x(0) - T(1.0);
+        iter.cost_unscaled = T(50.0) * error * error;
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = T(0.5) * kp.u(0) * kp.u(0);
-        kp.q.setZero();
-        kp.r(0) = kp.u(0);
-        kp.Q.setZero();
-        kp.R(0, 0) = T(1.0);
-        kp.H.setZero();
+        lin.A.setZero();
+        lin.B(0, 0) = T(1.0);
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.q.setZero();
+        lin.r(0) = iter.u(0);
+        lin.Q.setZero();
+        lin.R(0, 0) = T(1.0);
+        lin.H.setZero();
     }
 
-    template <typename T> static void compute_terminal_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        const T error = kp.x(0) - T(1.0);
-        kp.cost = T(50.0) * error * error;
-        kp.q(0) = T(100.0) * error;
-        kp.r.setZero();
-        kp.Q(0, 0) = T(100.0);
-        kp.R.setZero();
-        kp.H.setZero();
-    }
-
-    template <typename T> static void compute_terminal_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_terminal_cost_gn(kp);
+        const T error = iter.x(0) - T(1.0);
+        lin.q(0) = T(100.0) * error;
+        lin.r.setZero();
+        lin.Q(0, 0) = T(100.0);
+        lin.R.setZero();
+        lin.H.setZero();
     }
 };
 
@@ -209,65 +245,88 @@ struct ObjectiveScalingActiveConstraintModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid(0) = kp.u(0);
-        kp.A.setZero();
-        kp.B(0, 0) = T(1.0);
+        iter.g_unscaled(0) = iter.u(0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.cost_unscaled = T(0.0);
+        iter.cost = T(0.0);
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.g_val(0) = kp.u(0);
-        kp.C.setZero();
-        kp.D(0, 0) = T(1.0);
+        iter.g_unscaled(0) = T(-1.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        const T error = iter.x(0) - T(1.0);
+        iter.cost_unscaled = T(0.5) * error * error;
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_terminal_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.g_val(0) = T(-1.0);
-        kp.C.setZero();
-        kp.D.setZero();
+        lin.A.setZero();
+        lin.B(0, 0) = T(1.0);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = T(0.0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setZero();
-        kp.R.setZero();
-        kp.H.setZero();
+        lin.C.setZero();
+        lin.D(0, 0) = T(1.0);
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
-    }
-
-    template <typename T> static void compute_terminal_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        const T error = kp.x(0) - T(1.0);
-        kp.cost = T(0.5) * error * error;
-        kp.q(0) = error;
-        kp.r.setZero();
-        kp.Q(0, 0) = T(1.0);
-        kp.R.setZero();
-        kp.H.setZero();
-    }
-
-    template <typename T> static void compute_terminal_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_terminal_cost_gn(kp);
+        lin.C.setZero();
+        lin.D.setZero();
+        const T error = iter.x(0) - T(1.0);
+        lin.q(0) = error;
+        lin.r.setZero();
+        lin.Q(0, 0) = T(1.0);
+        lin.R.setZero();
+        lin.H.setZero();
     }
 };
 
 struct CombinedScalingActiveConstraintModel : ObjectiveScalingActiveConstraintModel {
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.g_val(0) = T(10.0) * kp.u(0);
-        kp.C.setZero();
-        kp.D(0, 0) = T(10.0);
+        iter.g_unscaled(0) = T(10.0) * iter.u(0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.cost_unscaled = T(0.0);
+        iter.cost = T(0.0);
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.C.setZero();
+        lin.D(0, 0) = T(10.0);
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
     }
 };
 
@@ -291,32 +350,46 @@ struct OverflowObjectiveCurvatureModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        iter.cost_unscaled = T(0);
+        iter.cost = T(0);
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        (void)kp;
+        eval_stage_values(iter, prob);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setIdentity();
+        lin.B.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
         const T huge = std::numeric_limits<T>::max();
-        kp.cost = T(0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q(0, 0) = huge;
-        kp.R(0, 0) = T(1);
-        kp.H(0, 0) = huge;
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q(0, 0) = huge;
+        lin.R(0, 0) = T(1);
+        lin.H(0, 0) = huge;
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -340,31 +413,45 @@ struct NaNObjectiveCurvatureModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        iter.cost_unscaled = T(0);
+        iter.cost = T(0);
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        (void)kp;
+        eval_stage_values(iter, prob);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = T(0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q(0, 0) = std::numeric_limits<T>::quiet_NaN();
-        kp.R(0, 0) = T(1);
-        kp.H.setZero();
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q(0, 0) = std::numeric_limits<T>::quiet_NaN();
+        lin.R(0, 0) = T(1);
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -388,33 +475,50 @@ struct NaNConstraintScaleModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        iter.g_unscaled(0) = T(0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.cost_unscaled = T(0);
+        iter.cost = T(0);
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.g_val(0) = T(0);
-        kp.C(0, 0) = std::numeric_limits<T>::quiet_NaN();
-        kp.D.setZero();
+        eval_stage_values(iter, prob);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = T(0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setIdentity();
-        kp.R.setIdentity();
-        kp.H.setZero();
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.C(0, 0) = std::numeric_limits<T>::quiet_NaN();
+        lin.D.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setIdentity();
+        lin.R.setIdentity();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -431,9 +535,20 @@ struct RowScaledSocConstraintModel {
     static constexpr std::array<int, NC> constraint_types = { 0 };
 
     template <typename T>
-    static void compute_soc_constraints(
-        const KnotPoint<T, NX, NU, NC, NP>&, KnotPoint<T, NX, NU, NC, NP>& trial)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
+        iter.g_unscaled(0) = T(8.0);
+        iter.g_true(0) = T(8.0);
+        iter.g_val(0) = T(8.0);
+    }
+
+    template <typename T>
+    static void compute_soc_constraints(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageIterate<T, NX, NU, NC>& trial)
+    {
+        trial.g_unscaled(0) = T(8.0);
+        trial.g_true(0) = T(8.0);
         trial.g_val(0) = T(8.0);
     }
 };
@@ -455,10 +570,10 @@ struct RowScaledL2SoftMetricModel {
     static constexpr bool any_l2_constraints = true;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(0);
-        kp.l2_weight(0) = T(2.0);
+        prob.l1_weight(0) = T(0);
+        prob.l2_weight(0) = T(2.0);
     }
 
     template <typename T>
@@ -469,34 +584,52 @@ struct RowScaledL2SoftMetricModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        const T scaled_physical_residual
+            = static_cast<T>(1000.0) * (iter.x(0) - static_cast<T>(1.0));
+        iter.g_unscaled(0) = scaled_physical_residual;
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.cost_unscaled = T(0);
+        iter.cost = T(0);
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        const T scaled_physical_residual = static_cast<T>(1000.0) * (kp.x(0) - static_cast<T>(1.0));
-        kp.g_val(0) = scaled_physical_residual;
-        kp.C(0, 0) = static_cast<T>(1000.0);
-        kp.D.setZero();
+        eval_stage_values(iter, prob);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = T(0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setIdentity();
-        kp.R.setIdentity();
-        kp.H.setZero();
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.C(0, 0) = static_cast<T>(1000.0);
+        lin.D.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setIdentity();
+        lin.R.setIdentity();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -517,10 +650,10 @@ struct RowScaledL1SoftMetricModel {
     static constexpr bool any_l2_constraints = false;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(2.0);
-        kp.l2_weight(0) = T(0.0);
+        prob.l1_weight(0) = T(2.0);
+        prob.l2_weight(0) = T(0.0);
     }
 
     template <typename T>
@@ -531,34 +664,52 @@ struct RowScaledL1SoftMetricModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        const T scaled_physical_residual
+            = static_cast<T>(1000.0) * (iter.x(0) - static_cast<T>(1.0));
+        iter.g_unscaled(0) = scaled_physical_residual;
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.cost_unscaled = T(0);
+        iter.cost = T(0);
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        const T scaled_physical_residual = static_cast<T>(1000.0) * (kp.x(0) - static_cast<T>(1.0));
-        kp.g_val(0) = scaled_physical_residual;
-        kp.C(0, 0) = static_cast<T>(1000.0);
-        kp.D.setZero();
+        eval_stage_values(iter, prob);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = T(0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setIdentity();
-        kp.R.setIdentity();
-        kp.H.setZero();
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.C(0, 0) = static_cast<T>(1000.0);
+        lin.D.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setIdentity();
+        lin.R.setIdentity();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -579,10 +730,10 @@ struct RowScaledMixedSoftMetricModel {
     static constexpr bool any_l2_constraints = true;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(2.0);
-        kp.l2_weight(0) = T(3.0);
+        prob.l1_weight(0) = T(2.0);
+        prob.l2_weight(0) = T(3.0);
     }
 
     template <typename T>
@@ -593,34 +744,52 @@ struct RowScaledMixedSoftMetricModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        const T scaled_physical_residual
+            = static_cast<T>(1000.0) * (iter.x(0) - static_cast<T>(1.0));
+        iter.g_unscaled(0) = scaled_physical_residual;
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.cost_unscaled = T(0);
+        iter.cost = T(0);
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        const T scaled_physical_residual = static_cast<T>(1000.0) * (kp.x(0) - static_cast<T>(1.0));
-        kp.g_val(0) = scaled_physical_residual;
-        kp.C(0, 0) = static_cast<T>(1000.0);
-        kp.D.setZero();
+        eval_stage_values(iter, prob);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = T(0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setIdentity();
-        kp.R.setIdentity();
-        kp.H.setZero();
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.C(0, 0) = static_cast<T>(1000.0);
+        lin.D.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setIdentity();
+        lin.R.setIdentity();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -641,10 +810,10 @@ template <bool HasL1, bool HasL2> struct SoftScalingEquivalenceModel {
     static constexpr double raw_l2_weight = HasL2 ? (HasL1 ? 0.005 : 0.01) : 0.0;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(raw_l1_weight);
-        kp.l2_weight(0) = T(raw_l2_weight);
+        prob.l1_weight(0) = T(raw_l1_weight);
+        prob.l2_weight(0) = T(raw_l2_weight);
     }
 
     template <typename T>
@@ -655,56 +824,62 @@ template <bool HasL1, bool HasL2> struct SoftScalingEquivalenceModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        iter.g_unscaled(0) = T(10.0) * iter.u(0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        const T error = iter.u(0) - T(2.0);
+        iter.cost_unscaled = T(0.5) * error * error;
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.g_val(0) = T(10.0) * kp.u(0);
-        kp.C.setZero();
-        kp.D(0, 0) = T(10.0);
+        iter.g_unscaled.setZero();
+        iter.g_true.setZero();
+        iter.g_val.setZero();
+        iter.cost_unscaled = T(0.0);
+        iter.cost = T(0.0);
     }
 
-    template <typename T> static void compute_terminal_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.g_val.setZero();
-        kp.C.setZero();
-        kp.D.setZero();
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        const T error = kp.u(0) - T(2.0);
-        kp.cost = T(0.5) * error * error;
-        kp.q.setZero();
-        kp.r(0) = error;
-        kp.Q.setZero();
-        kp.R(0, 0) = T(1.0);
-        kp.H.setZero();
+        lin.C.setZero();
+        lin.D(0, 0) = T(10.0);
+        const T error = iter.u(0) - T(2.0);
+        lin.q.setZero();
+        lin.r(0) = error;
+        lin.Q.setZero();
+        lin.R(0, 0) = T(1.0);
+        lin.H.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
-    }
-
-    template <typename T> static void compute_terminal_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.cost = T(0.0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setZero();
-        kp.R.setZero();
-        kp.H.setZero();
-    }
-
-    template <typename T> static void compute_terminal_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_terminal_cost_gn(kp);
+        lin.C.setZero();
+        lin.D.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
     }
 };
 
@@ -978,25 +1153,32 @@ TEST(ScalingRegressionTest, AutomaticRowScalingScalesConstraintPacketsOnly)
     config.print_level = PrintLevel::NONE;
     config.constraint_scaling = ConstraintScalingMethod::ROW_INF_NORM;
 
-    KnotPoint<double, BadlyScaledEquivalentModel::NX, BadlyScaledEquivalentModel::NU,
-        BadlyScaledEquivalentModel::NC, BadlyScaledEquivalentModel::NP>
-        kp;
-    kp.set_zero();
-    kp.x(0) = 2.0;
+    StageIterate<double, BadlyScaledEquivalentModel::NX, BadlyScaledEquivalentModel::NU,
+        BadlyScaledEquivalentModel::NC>
+        iter;
+    StageProblemData<double, BadlyScaledEquivalentModel::NC, BadlyScaledEquivalentModel::NP> prob;
+    StageLinearization<double, BadlyScaledEquivalentModel::NX, BadlyScaledEquivalentModel::NU,
+        BadlyScaledEquivalentModel::NC>
+        lin;
+    iter.set_zero();
+    prob.set_zero();
+    lin.set_zero();
+    iter.x(0) = 2.0;
 
-    detail::evaluate_model_stage<BadlyScaledEquivalentModel>(kp, config, 0.1, false, true);
+    detail::evaluate_model_stage<BadlyScaledEquivalentModel>(
+        iter, prob, config, 0.1, lin, false, true);
 
-    EXPECT_DOUBLE_EQ(kp.x(0), 2.0);
-    EXPECT_NEAR(kp.constraint_row_scale(0), 1.0, 1e-12);
-    EXPECT_NEAR(kp.constraint_row_scale(1), 1.0e-3, 1e-12);
-    EXPECT_NEAR(kp.g_unscaled(0), 1.0, 1e-12);
-    EXPECT_NEAR(kp.g_unscaled(1), 1000.0, 1e-12);
-    EXPECT_NEAR(kp.g_val(0), 1.0, 1e-12);
-    EXPECT_NEAR(kp.g_val(1), 1.0, 1e-12);
-    EXPECT_NEAR(kp.g_true(0), 1.0, 1e-12);
-    EXPECT_NEAR(kp.g_true(1), 1.0, 1e-12);
-    EXPECT_NEAR(kp.C(0, 0), 1.0, 1e-12);
-    EXPECT_NEAR(kp.C(1, 0), 1.0, 1e-12);
+    EXPECT_DOUBLE_EQ(iter.x(0), 2.0);
+    EXPECT_NEAR(prob.constraint_row_scale(0), 1.0, 1e-12);
+    EXPECT_NEAR(prob.constraint_row_scale(1), 1.0e-3, 1e-12);
+    EXPECT_NEAR(iter.g_unscaled(0), 1.0, 1e-12);
+    EXPECT_NEAR(iter.g_unscaled(1), 1000.0, 1e-12);
+    EXPECT_NEAR(iter.g_val(0), 1.0, 1e-12);
+    EXPECT_NEAR(iter.g_val(1), 1.0, 1e-12);
+    EXPECT_NEAR(iter.g_true(0), 1.0, 1e-12);
+    EXPECT_NEAR(iter.g_true(1), 1.0, 1e-12);
+    EXPECT_NEAR(lin.C(0, 0), 1.0, 1e-12);
+    EXPECT_NEAR(lin.C(1, 0), 1.0, 1e-12);
 }
 
 TEST(ScalingRegressionTest, RowScalingReusesExistingScaleWhenRefreshDisabled)
@@ -1005,26 +1187,33 @@ TEST(ScalingRegressionTest, RowScalingReusesExistingScaleWhenRefreshDisabled)
     config.print_level = PrintLevel::NONE;
     config.constraint_scaling = ConstraintScalingMethod::ROW_INF_NORM;
 
-    KnotPoint<double, BadlyScaledEquivalentModel::NX, BadlyScaledEquivalentModel::NU,
-        BadlyScaledEquivalentModel::NC, BadlyScaledEquivalentModel::NP>
-        kp;
-    kp.set_zero();
-    kp.x(0) = 2.0;
-    kp.constraint_row_scale(0) = 0.5;
-    kp.constraint_row_scale(1) = 0.25;
+    StageIterate<double, BadlyScaledEquivalentModel::NX, BadlyScaledEquivalentModel::NU,
+        BadlyScaledEquivalentModel::NC>
+        iter;
+    StageProblemData<double, BadlyScaledEquivalentModel::NC, BadlyScaledEquivalentModel::NP> prob;
+    StageLinearization<double, BadlyScaledEquivalentModel::NX, BadlyScaledEquivalentModel::NU,
+        BadlyScaledEquivalentModel::NC>
+        lin;
+    iter.set_zero();
+    prob.set_zero();
+    lin.set_zero();
+    iter.x(0) = 2.0;
+    prob.constraint_row_scale(0) = 0.5;
+    prob.constraint_row_scale(1) = 0.25;
 
-    detail::evaluate_model_stage<BadlyScaledEquivalentModel>(kp, config, 0.1, false, false);
+    detail::evaluate_model_stage<BadlyScaledEquivalentModel>(
+        iter, prob, config, 0.1, lin, false, false);
 
-    EXPECT_NEAR(kp.constraint_row_scale(0), 0.5, 1e-12);
-    EXPECT_NEAR(kp.constraint_row_scale(1), 0.25, 1e-12);
-    EXPECT_NEAR(kp.g_unscaled(0), 1.0, 1e-12);
-    EXPECT_NEAR(kp.g_unscaled(1), 1000.0, 1e-12);
-    EXPECT_NEAR(kp.g_val(0), 0.5, 1e-12);
-    EXPECT_NEAR(kp.g_val(1), 250.0, 1e-12);
-    EXPECT_NEAR(kp.g_true(0), 0.5, 1e-12);
-    EXPECT_NEAR(kp.g_true(1), 250.0, 1e-12);
-    EXPECT_NEAR(kp.C(0, 0), 0.5, 1e-12);
-    EXPECT_NEAR(kp.C(1, 0), 250.0, 1e-12);
+    EXPECT_NEAR(prob.constraint_row_scale(0), 0.5, 1e-12);
+    EXPECT_NEAR(prob.constraint_row_scale(1), 0.25, 1e-12);
+    EXPECT_NEAR(iter.g_unscaled(0), 1.0, 1e-12);
+    EXPECT_NEAR(iter.g_unscaled(1), 1000.0, 1e-12);
+    EXPECT_NEAR(iter.g_val(0), 0.5, 1e-12);
+    EXPECT_NEAR(iter.g_val(1), 250.0, 1e-12);
+    EXPECT_NEAR(iter.g_true(0), 0.5, 1e-12);
+    EXPECT_NEAR(iter.g_true(1), 250.0, 1e-12);
+    EXPECT_NEAR(lin.C(0, 0), 0.5, 1e-12);
+    EXPECT_NEAR(lin.C(1, 0), 250.0, 1e-12);
 }
 
 TEST(ScalingRegressionTest, SocConstraintRowScalingReusesCandidateScale)
@@ -1033,19 +1222,22 @@ TEST(ScalingRegressionTest, SocConstraintRowScalingReusesCandidateScale)
     config.print_level = PrintLevel::NONE;
     config.constraint_scaling = ConstraintScalingMethod::ROW_INF_NORM;
 
-    KnotPoint<double, RowScaledSocConstraintModel::NX, RowScaledSocConstraintModel::NU,
-        RowScaledSocConstraintModel::NC, RowScaledSocConstraintModel::NP>
+    StageIterate<double, RowScaledSocConstraintModel::NX, RowScaledSocConstraintModel::NU,
+        RowScaledSocConstraintModel::NC>
         active;
-    KnotPoint<double, RowScaledSocConstraintModel::NX, RowScaledSocConstraintModel::NU,
-        RowScaledSocConstraintModel::NC, RowScaledSocConstraintModel::NP>
+    StageIterate<double, RowScaledSocConstraintModel::NX, RowScaledSocConstraintModel::NU,
+        RowScaledSocConstraintModel::NC>
         trial;
+    StageProblemData<double, RowScaledSocConstraintModel::NC, RowScaledSocConstraintModel::NP> prob;
     active.set_zero();
     trial.set_zero();
-    trial.constraint_row_scale(0) = 0.25;
+    prob.set_zero();
+    prob.constraint_row_scale(0) = 0.25;
 
-    detail::evaluate_soc_constraints<RowScaledSocConstraintModel>(active, trial, config);
+    detail::evaluate_soc_constraints<RowScaledSocConstraintModel>(
+        active, prob, trial, 1.0, config, false);
 
-    EXPECT_NEAR(trial.constraint_row_scale(0), 0.25, 1e-12);
+    EXPECT_NEAR(prob.constraint_row_scale(0), 0.25, 1e-12);
     EXPECT_NEAR(trial.g_val(0), 2.0, 1e-12);
 }
 
@@ -1113,13 +1305,17 @@ TEST(ScalingRegressionTest, RowScalingTransformsMixedSoftWeightsToPreserveRawPen
     config.print_level = PrintLevel::NONE;
     config.constraint_scaling = ConstraintScalingMethod::ROW_INF_NORM;
 
-    KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-    kp.set_zero();
-    detail::evaluate_model_stage<Model>(kp, config, 0.1, false, true);
+    StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+    StageProblemData<double, Model::NC, Model::NP> prob;
+    StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+    iter.set_zero();
+    prob.set_zero();
+    lin.set_zero();
+    detail::evaluate_model_stage<Model>(iter, prob, config, 0.1, lin, false, true);
 
-    ASSERT_NEAR(kp.constraint_row_scale(0), 0.1, 1e-12);
-    EXPECT_NEAR(kp.l1_weight(0), Model::raw_l1_weight / 0.1, 1e-12);
-    EXPECT_NEAR(kp.l2_weight(0), Model::raw_l2_weight / (0.1 * 0.1), 1e-12);
+    ASSERT_NEAR(prob.constraint_row_scale(0), 0.1, 1e-12);
+    EXPECT_NEAR(prob.l1_weight(0), Model::raw_l1_weight / 0.1, 1e-12);
+    EXPECT_NEAR(prob.l2_weight(0), Model::raw_l2_weight / (0.1 * 0.1), 1e-12);
 }
 
 TEST(ScalingRegressionTest, CombinedScalingTransformsMixedSoftWeightsToPreserveRawPenalty)
@@ -1131,14 +1327,19 @@ TEST(ScalingRegressionTest, CombinedScalingTransformsMixedSoftWeightsToPreserveR
     config.objective_scaling = ObjectiveScalingMethod::HESSIAN_GERSHGORIN;
     config.objective_scale_max = 0.5;
 
-    KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-    kp.set_zero();
-    detail::evaluate_model_stage<Model>(kp, config, 0.1, false, true);
+    StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+    StageProblemData<double, Model::NC, Model::NP> prob;
+    StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+    iter.set_zero();
+    prob.set_zero();
+    lin.set_zero();
+    const double obj_scale
+        = detail::evaluate_model_stage<Model>(iter, prob, config, 0.1, lin, false, true);
 
-    ASSERT_NEAR(kp.constraint_row_scale(0), 0.1, 1e-12);
-    ASSERT_NEAR(kp.objective_scale, 0.5, 1e-12);
-    EXPECT_NEAR(kp.l1_weight(0), 0.5 * Model::raw_l1_weight / 0.1, 1e-12);
-    EXPECT_NEAR(kp.l2_weight(0), 0.5 * Model::raw_l2_weight / (0.1 * 0.1), 1e-12);
+    ASSERT_NEAR(prob.constraint_row_scale(0), 0.1, 1e-12);
+    ASSERT_NEAR(obj_scale, 0.5, 1e-12);
+    EXPECT_NEAR(prob.l1_weight(0), 0.5 * Model::raw_l1_weight / 0.1, 1e-12);
+    EXPECT_NEAR(prob.l2_weight(0), 0.5 * Model::raw_l2_weight / (0.1 * 0.1), 1e-12);
 }
 
 TEST(ScalingRegressionTest, RowScalingPreservesPureAndMixedSoftConstraintOptima)
@@ -1275,7 +1476,8 @@ TEST(ScalingRegressionTest, WarmStartRescalesPrimalDualStateWhenObjectiveScaleCh
     ASSERT_EQ(solver.solve(), SolverStatus::OPTIMAL);
 
     const auto& first_traj = Access::get_trajectory(solver);
-    const double first_scale = first_traj[0].objective_scale;
+    const auto& first_prob = Access::get_problem(solver);
+    const double first_scale = first_prob.objective_scale;
     const double first_s = first_traj[0].s(0);
     const double first_lam = first_traj[0].lam(0);
     const double first_mu = solver.get_info().mu;
@@ -1289,7 +1491,8 @@ TEST(ScalingRegressionTest, WarmStartRescalesPrimalDualStateWhenObjectiveScaleCh
         << status_to_string(second_status);
 
     const auto& second_traj = Access::get_trajectory(solver);
-    ASSERT_NEAR(second_traj[0].objective_scale, 0.01, 1e-12);
+    const auto& second_prob = Access::get_problem(solver);
+    ASSERT_NEAR(second_prob.objective_scale, 0.01, 1e-12);
     EXPECT_NEAR(second_traj[0].s(0), first_s, 1e-12);
     EXPECT_NEAR(second_traj[0].lam(0), 0.01 * first_lam, 1e-10);
     EXPECT_NEAR(solver.get_info().mu, first_mu, 1e-12);
@@ -1324,13 +1527,14 @@ TEST(ScalingRegressionTest, WarmStartRescalesPrimalDualStateWhenCombinedScalingC
     ASSERT_EQ(solver.solve(), SolverStatus::OPTIMAL);
 
     const auto& first_traj = Access::get_trajectory(solver);
+    const auto& first_prob = Access::get_problem(solver);
     const double first_s = first_traj[0].s(0);
     const double first_lam = first_traj[0].lam(0);
     const double first_mu = solver.get_info().mu;
     double first_control = 0.0;
     ASSERT_EQ(solver.get_control(0, 0, first_control), ApiStatus::OK);
-    ASSERT_NEAR(first_traj[0].objective_scale, 1.0, 1e-12);
-    ASSERT_NEAR(first_traj[0].constraint_row_scale(0), 0.1, 1e-12);
+    ASSERT_NEAR(first_prob.objective_scale, 1.0, 1e-12);
+    ASSERT_NEAR(first_prob[0].constraint_row_scale(0), 0.1, 1e-12);
 
     config.objective_scale_max = 0.01;
     config.constraint_row_scale_min = 0.5;
@@ -1342,10 +1546,11 @@ TEST(ScalingRegressionTest, WarmStartRescalesPrimalDualStateWhenCombinedScalingC
         << status_to_string(second_status);
 
     const auto& second_traj = Access::get_trajectory(solver);
+    const auto& second_prob = Access::get_problem(solver);
     double second_control = 0.0;
     ASSERT_EQ(solver.get_control(0, 0, second_control), ApiStatus::OK);
-    ASSERT_NEAR(second_traj[0].objective_scale, 0.01, 1e-12);
-    ASSERT_NEAR(second_traj[0].constraint_row_scale(0), 0.5, 1e-12);
+    ASSERT_NEAR(second_prob.objective_scale, 0.01, 1e-12);
+    ASSERT_NEAR(second_prob[0].constraint_row_scale(0), 0.5, 1e-12);
     EXPECT_NEAR(second_traj[0].s(0), 5.0 * first_s, 1e-10);
     EXPECT_NEAR(second_traj[0].lam(0), 0.002 * first_lam, 1e-10);
     EXPECT_NEAR(solver.get_info().mu, first_mu, 1e-12);
@@ -1361,8 +1566,9 @@ TEST(ScalingRegressionTest, WarmStartRescalesPrimalDualStateWhenCombinedScalingC
         << status_to_string(third_status);
 
     const auto& third_traj = Access::get_trajectory(solver);
-    ASSERT_NEAR(third_traj[0].objective_scale, 1.0, 1e-12);
-    ASSERT_NEAR(third_traj[0].constraint_row_scale(0), 1.0, 1e-12);
+    const auto& third_prob = Access::get_problem(solver);
+    ASSERT_NEAR(third_prob.objective_scale, 1.0, 1e-12);
+    ASSERT_NEAR(third_prob[0].constraint_row_scale(0), 1.0, 1e-12);
     EXPECT_NEAR(third_traj[0].s(0), 2.0 * second_s, 1e-10);
     EXPECT_NEAR(third_traj[0].lam(0), 50.0 * second_lam, 1e-10);
     EXPECT_NEAR(solver.get_info().mu, first_mu, 1e-12);
@@ -1399,16 +1605,17 @@ TEST(ScalingRegressionTest, WarmStartRescalesMixedSoftStateWhenCombinedScalingCh
         << status_to_string(first_status);
 
     const auto& first_traj = Access::get_trajectory(solver);
+    const auto& first_prob = Access::get_problem(solver);
     const double first_s = first_traj[0].s(0);
     const double first_soft_s = first_traj[0].soft_s(0);
     const double first_lam = first_traj[0].lam(0);
-    const double first_l1_weight = first_traj[0].l1_weight(0);
-    const double first_l2_weight = first_traj[0].l2_weight(0);
+    const double first_l1_weight = first_prob[0].l1_weight(0);
+    const double first_l2_weight = first_prob[0].l2_weight(0);
     const double first_mu = solver.get_info().mu;
     double first_control = 0.0;
     ASSERT_EQ(solver.get_control(0, 0, first_control), ApiStatus::OK);
-    ASSERT_NEAR(first_traj[0].objective_scale, 1.0, 1e-12);
-    ASSERT_NEAR(first_traj[0].constraint_row_scale(0), 0.1, 1e-12);
+    ASSERT_NEAR(first_prob.objective_scale, 1.0, 1e-12);
+    ASSERT_NEAR(first_prob[0].constraint_row_scale(0), 0.1, 1e-12);
 
     config.objective_scale_max = 0.01;
     config.constraint_row_scale_min = 0.5;
@@ -1420,15 +1627,16 @@ TEST(ScalingRegressionTest, WarmStartRescalesMixedSoftStateWhenCombinedScalingCh
         << status_to_string(second_status);
 
     const auto& second_traj = Access::get_trajectory(solver);
+    const auto& second_prob = Access::get_problem(solver);
     double second_control = 0.0;
     ASSERT_EQ(solver.get_control(0, 0, second_control), ApiStatus::OK);
-    ASSERT_NEAR(second_traj[0].objective_scale, 0.01, 1e-12);
-    ASSERT_NEAR(second_traj[0].constraint_row_scale(0), 0.5, 1e-12);
+    ASSERT_NEAR(second_prob.objective_scale, 0.01, 1e-12);
+    ASSERT_NEAR(second_prob[0].constraint_row_scale(0), 0.5, 1e-12);
     EXPECT_NEAR(second_traj[0].s(0), 5.0 * first_s, 1e-9);
     EXPECT_NEAR(second_traj[0].soft_s(0), 5.0 * first_soft_s, 1e-9);
     EXPECT_NEAR(second_traj[0].lam(0), 0.002 * first_lam, 1e-9);
-    EXPECT_NEAR(second_traj[0].l1_weight(0), 0.002 * first_l1_weight, 1e-12);
-    EXPECT_NEAR(second_traj[0].l2_weight(0), 0.0004 * first_l2_weight, 1e-12);
+    EXPECT_NEAR(second_prob[0].l1_weight(0), 0.002 * first_l1_weight, 1e-12);
+    EXPECT_NEAR(second_prob[0].l2_weight(0), 0.0004 * first_l2_weight, 1e-12);
     EXPECT_NEAR(solver.get_info().mu, first_mu, 1e-12);
     EXPECT_NEAR(second_control, first_control, 1e-12);
 }
@@ -1450,22 +1658,31 @@ TEST(ScalingRegressionTest, HessianGershgorinScalesObjectivePacketOnly)
     config.print_level = PrintLevel::NONE;
     config.objective_scaling = ObjectiveScalingMethod::HESSIAN_GERSHGORIN;
 
-    KnotPoint<double, LargeObjectiveCurvatureModel::NX, LargeObjectiveCurvatureModel::NU,
-        LargeObjectiveCurvatureModel::NC, LargeObjectiveCurvatureModel::NP>
-        kp;
-    kp.x(0) = 2.0;
-    kp.u(0) = 3.0;
+    StageIterate<double, LargeObjectiveCurvatureModel::NX, LargeObjectiveCurvatureModel::NU,
+        LargeObjectiveCurvatureModel::NC>
+        iter;
+    StageProblemData<double, LargeObjectiveCurvatureModel::NC, LargeObjectiveCurvatureModel::NP>
+        prob;
+    StageLinearization<double, LargeObjectiveCurvatureModel::NX, LargeObjectiveCurvatureModel::NU,
+        LargeObjectiveCurvatureModel::NC>
+        lin;
+    iter.set_zero();
+    prob.set_zero();
+    lin.set_zero();
+    iter.x(0) = 2.0;
+    iter.u(0) = 3.0;
 
-    detail::evaluate_model_stage<LargeObjectiveCurvatureModel>(kp, config, 0.1, false);
+    const double obj_scale
+        = detail::evaluate_model_stage<LargeObjectiveCurvatureModel>(iter, prob, config, 0.1, lin);
 
     const double unscaled_cost = 50.0 * 2.0 * 2.0 + 12.5 * 3.0 * 3.0;
-    EXPECT_NEAR(kp.objective_scale, 0.01, 1e-12);
-    EXPECT_NEAR(kp.cost_unscaled, unscaled_cost, 1e-12);
-    EXPECT_NEAR(kp.cost, unscaled_cost * 0.01, 1e-12);
-    EXPECT_NEAR(kp.q(0), 2.0, 1e-12);
-    EXPECT_NEAR(kp.r(0), 0.75, 1e-12);
-    EXPECT_NEAR(kp.Q(0, 0), 1.0, 1e-12);
-    EXPECT_NEAR(kp.R(0, 0), 0.25, 1e-12);
+    EXPECT_NEAR(obj_scale, 0.01, 1e-12);
+    EXPECT_NEAR(iter.cost_unscaled, unscaled_cost, 1e-12);
+    EXPECT_NEAR(iter.cost, unscaled_cost * 0.01, 1e-12);
+    EXPECT_NEAR(lin.q(0), 2.0, 1e-12);
+    EXPECT_NEAR(lin.r(0), 0.75, 1e-12);
+    EXPECT_NEAR(lin.Q(0, 0), 1.0, 1e-12);
+    EXPECT_NEAR(lin.R(0, 0), 0.25, 1e-12);
 }
 
 TEST(ScalingRegressionTest, HessianGershgorinOverflowUsesMinimumObjectiveScale)
@@ -1476,18 +1693,27 @@ TEST(ScalingRegressionTest, HessianGershgorinOverflowUsesMinimumObjectiveScale)
     config.objective_scale_min = 1e-4;
     config.objective_scale_max = 1.0;
 
-    KnotPoint<double, OverflowObjectiveCurvatureModel::NX, OverflowObjectiveCurvatureModel::NU,
-        OverflowObjectiveCurvatureModel::NC, OverflowObjectiveCurvatureModel::NP>
-        kp;
-    kp.set_zero();
+    StageIterate<double, OverflowObjectiveCurvatureModel::NX, OverflowObjectiveCurvatureModel::NU,
+        OverflowObjectiveCurvatureModel::NC>
+        iter;
+    StageProblemData<double, OverflowObjectiveCurvatureModel::NC,
+        OverflowObjectiveCurvatureModel::NP>
+        prob;
+    StageLinearization<double, OverflowObjectiveCurvatureModel::NX,
+        OverflowObjectiveCurvatureModel::NU, OverflowObjectiveCurvatureModel::NC>
+        lin;
+    iter.set_zero();
+    prob.set_zero();
+    lin.set_zero();
 
-    detail::evaluate_model_stage<OverflowObjectiveCurvatureModel>(kp, config, 0.1, false);
+    const double obj_scale = detail::evaluate_model_stage<OverflowObjectiveCurvatureModel>(
+        iter, prob, config, 0.1, lin);
 
-    EXPECT_DOUBLE_EQ(kp.objective_scale, config.objective_scale_min)
+    EXPECT_DOUBLE_EQ(obj_scale, config.objective_scale_min)
         << "Finite huge curvature can overflow the row-sum estimate; that should clamp to "
            "the minimum configured scale instead of falling back to neutral scaling.";
-    EXPECT_TRUE(std::isfinite(kp.Q(0, 0)));
-    EXPECT_TRUE(std::isfinite(kp.H(0, 0)));
+    EXPECT_TRUE(std::isfinite(lin.Q(0, 0)));
+    EXPECT_TRUE(std::isfinite(lin.H(0, 0)));
 }
 
 TEST(ScalingRegressionTest, HessianGershgorinPropagatesNaNObjectiveScale)
@@ -1496,14 +1722,21 @@ TEST(ScalingRegressionTest, HessianGershgorinPropagatesNaNObjectiveScale)
     config.print_level = PrintLevel::NONE;
     config.objective_scaling = ObjectiveScalingMethod::HESSIAN_GERSHGORIN;
 
-    KnotPoint<double, NaNObjectiveCurvatureModel::NX, NaNObjectiveCurvatureModel::NU,
-        NaNObjectiveCurvatureModel::NC, NaNObjectiveCurvatureModel::NP>
-        kp;
-    kp.set_zero();
+    StageIterate<double, NaNObjectiveCurvatureModel::NX, NaNObjectiveCurvatureModel::NU,
+        NaNObjectiveCurvatureModel::NC>
+        iter;
+    StageProblemData<double, NaNObjectiveCurvatureModel::NC, NaNObjectiveCurvatureModel::NP> prob;
+    StageLinearization<double, NaNObjectiveCurvatureModel::NX, NaNObjectiveCurvatureModel::NU,
+        NaNObjectiveCurvatureModel::NC>
+        lin;
+    iter.set_zero();
+    prob.set_zero();
+    lin.set_zero();
 
-    detail::evaluate_model_stage<NaNObjectiveCurvatureModel>(kp, config, 0.1, false);
+    const double obj_scale
+        = detail::evaluate_model_stage<NaNObjectiveCurvatureModel>(iter, prob, config, 0.1, lin);
 
-    EXPECT_TRUE(std::isnan(kp.objective_scale))
+    EXPECT_TRUE(std::isnan(obj_scale))
         << "NaN curvature must not be swallowed by the Gershgorin max-reduction.";
 }
 
@@ -1513,14 +1746,21 @@ TEST(ScalingRegressionTest, AutomaticRowScalingPropagatesNaNRowScale)
     config.print_level = PrintLevel::NONE;
     config.constraint_scaling = ConstraintScalingMethod::ROW_INF_NORM;
 
-    KnotPoint<double, NaNConstraintScaleModel::NX, NaNConstraintScaleModel::NU,
-        NaNConstraintScaleModel::NC, NaNConstraintScaleModel::NP>
-        kp;
-    kp.set_zero();
+    StageIterate<double, NaNConstraintScaleModel::NX, NaNConstraintScaleModel::NU,
+        NaNConstraintScaleModel::NC>
+        iter;
+    StageProblemData<double, NaNConstraintScaleModel::NC, NaNConstraintScaleModel::NP> prob;
+    StageLinearization<double, NaNConstraintScaleModel::NX, NaNConstraintScaleModel::NU,
+        NaNConstraintScaleModel::NC>
+        lin;
+    iter.set_zero();
+    prob.set_zero();
+    lin.set_zero();
 
-    detail::evaluate_model_stage<NaNConstraintScaleModel>(kp, config, 0.1, false, true);
+    detail::evaluate_model_stage<NaNConstraintScaleModel>(
+        iter, prob, config, 0.1, lin, false, true);
 
-    EXPECT_TRUE(std::isnan(kp.constraint_row_scale(0)))
+    EXPECT_TRUE(std::isnan(prob.constraint_row_scale(0)))
         << "NaN constraint packets must not be swallowed by the row-scale max-reduction.";
 }
 
@@ -1623,11 +1863,11 @@ TEST(ScalingRegressionTest, ConstraintValueAccessorStaysInModelUnitsUnderRowScal
             << status_to_string(out.status);
         out.scaling_active = solver.get_info().constraint_scaling_active;
 
-        const auto& traj = Access::get_trajectory(solver);
+        const auto& prob = Access::get_problem(solver);
         for (int k = 0; k <= N; ++k) {
             for (int i = 0; i < CarModel::NC; ++i) {
                 out.g[k][i] = solver.get_constraint_val(k, i);
-                const double row_scale = traj[k].constraint_row_scale(i);
+                const double row_scale = prob[k].constraint_row_scale(i);
                 if (row_scale < out.min_row_scale) {
                     out.min_row_scale = row_scale;
                 }

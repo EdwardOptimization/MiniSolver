@@ -58,41 +58,47 @@ struct SimpleQPModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
-    {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-    }
-
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& /*kp*/) { }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
         double w_x = 10.0, w_u = 1.0;
-        kp.cost = 0.5 * w_x * kp.x(0) * kp.x(0) + 0.5 * w_u * kp.u(0) * kp.u(0);
-        kp.q(0) = w_x * kp.x(0);
-        kp.r(0) = w_u * kp.u(0);
-        kp.Q(0, 0) = w_x;
-        kp.R(0, 0) = w_u;
-        kp.H(0, 0) = 0.0;
+        iter.cost_unscaled = 0.5 * w_x * iter.x(0) * iter.x(0) + 0.5 * w_u * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        eval_stage_values(iter, prob);
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = 1.0;
+        lin.B(0, 0) = dt;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        double w_x = 10.0, w_u = 1.0;
+        lin.q(0) = w_x * iter.x(0);
+        lin.r(0) = w_u * iter.u(0);
+        lin.Q(0, 0) = w_x;
+        lin.R(0, 0) = w_u;
+        lin.H(0, 0) = 0.0;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -120,43 +126,52 @@ struct ConstrainedQPModel {
         xn(0) = x(0) + u(0) * dt;
         return xn;
     }
+
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
+        iter.g_unscaled(0) = iter.u(0) - 0.5;
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.cost_unscaled = iter.x(0) * iter.x(0) + 0.1 * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.g_val(0) = kp.u(0) - 0.5; // u <= 0.5
-        kp.C(0, 0) = 0.0;
-        kp.D(0, 0) = 1.0;
-    }
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.cost = kp.x(0) * kp.x(0) + 0.1 * kp.u(0) * kp.u(0);
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.r(0) = 0.2 * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 0.2;
-        kp.H(0, 0) = 0.0;
-    }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
+
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        eval_stage_values(iter, prob);
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = 1.0;
+        lin.B(0, 0) = dt;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.C(0, 0) = 0.0;
+        lin.D(0, 0) = 1.0;
+        lin.q(0) = 2.0 * iter.x(0);
+        lin.r(0) = 0.2 * iter.u(0);
+        lin.Q(0, 0) = 2.0;
+        lin.R(0, 0) = 0.2;
+        lin.H(0, 0) = 0.0;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -176,10 +191,10 @@ struct ReferenceL1SoftModel {
     static constexpr bool any_l2_constraints = false;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(soft_weight);
-        kp.l2_weight(0) = T(0);
+        prob.l1_weight(0) = T(soft_weight);
+        prob.l2_weight(0) = T(0);
     }
 
     template <typename T>
@@ -192,45 +207,52 @@ struct ReferenceL1SoftModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
+        iter.g_unscaled(0) = iter.x(0) - 1.0;
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        const T diff = iter.x(0) - static_cast<T>(2.0);
+        iter.cost_unscaled = diff * diff + static_cast<T>(1e-3) * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.g_val(0) = kp.x(0) - 1.0; // x <= 1, softened by L1 penalty.
-        kp.C(0, 0) = 1.0;
-        kp.D(0, 0) = 0.0;
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        const T diff = kp.x(0) - static_cast<T>(2.0);
-        kp.cost = diff * diff + static_cast<T>(1e-3) * kp.u(0) * kp.u(0);
-        kp.q(0) = static_cast<T>(2.0) * diff;
-        kp.r(0) = static_cast<T>(2e-3) * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2e-3;
-        kp.H(0, 0) = 0.0;
-    }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        eval_stage_values(iter, prob);
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = 1.0;
+        lin.B(0, 0) = dt;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.C(0, 0) = 1.0;
+        lin.D(0, 0) = 0.0;
+        const T diff = iter.x(0) - static_cast<T>(2.0);
+        lin.q(0) = static_cast<T>(2.0) * diff;
+        lin.r(0) = static_cast<T>(2e-3) * iter.u(0);
+        lin.Q(0, 0) = 2.0;
+        lin.R(0, 0) = 2e-3;
+        lin.H(0, 0) = 0.0;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -275,39 +297,45 @@ struct ReferenceImplicitQPModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid = integrate(kp.x, kp.u, kp.p, dt, IntegratorType::EULER_EXPLICIT);
-        kp.A(0, 0) = 1.0 - 0.25 * dt;
-        kp.B(0, 0) = dt;
+        iter.cost_unscaled = iter.x(0) * iter.x(0) + static_cast<T>(0.05) * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& /*kp*/) { }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.cost = kp.x(0) * kp.x(0) + static_cast<T>(0.05) * kp.u(0) * kp.u(0);
-        kp.q(0) = static_cast<T>(2.0) * kp.x(0);
-        kp.r(0) = static_cast<T>(0.1) * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 0.1;
-        kp.H(0, 0) = 0.0;
-    }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        eval_stage_values(iter, prob);
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = 1.0 - 0.25 * dt;
+        lin.B(0, 0) = dt;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = static_cast<T>(2.0) * iter.x(0);
+        lin.r(0) = static_cast<T>(0.1) * iter.u(0);
+        lin.Q(0, 0) = 2.0;
+        lin.R(0, 0) = 0.1;
+        lin.H(0, 0) = 0.0;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -321,58 +349,62 @@ TEST(SolverQualityTest, FiniteDifferenceJacobianVerification)
     using Model = CarModel;
     constexpr int NX = 4, NU = 2, NC = 5, NP = 13;
 
-    KnotPoint<double, NX, NU, NC, NP> kp;
-    kp.set_zero();
+    StageIterate<double, NX, NU, NC> iter;
+    StageProblemData<double, NC, NP> prob;
+    StageLinearization<double, NX, NU, NC> lin;
+    iter.set_zero();
+    prob.set_zero();
+    lin.set_zero();
 
     // Set a non-trivial operating point
-    kp.x(0) = 5.0;
-    kp.x(1) = 1.0;
-    kp.x(2) = 0.3;
-    kp.x(3) = 8.0;
-    kp.u(0) = 1.5;
-    kp.u(1) = 0.2;
+    iter.x(0) = 5.0;
+    iter.x(1) = 1.0;
+    iter.x(2) = 0.3;
+    iter.x(3) = 8.0;
+    iter.u(0) = 1.5;
+    iter.u(1) = 0.2;
     // Parameters
-    kp.p(0) = 5.0; // v_ref
-    kp.p(1) = 10.0; // x_ref
-    kp.p(3) = 20.0; // obs_x
-    kp.p(5) = 1.5; // obs_rad
-    kp.p(6) = 2.5; // L
-    kp.p(7) = 1.0; // car_rad
-    kp.p(8) = 1.0; // w_pos
-    kp.p(9) = 1.0; // w_vel
-    kp.p(10) = 0.1; // w_theta
-    kp.p(11) = 0.1; // w_acc
-    kp.p(12) = 1.0; // w_steer
+    prob.p(0) = 5.0; // v_ref
+    prob.p(1) = 10.0; // x_ref
+    prob.p(3) = 20.0; // obs_x
+    prob.p(5) = 1.5; // obs_rad
+    prob.p(6) = 2.5; // L
+    prob.p(7) = 1.0; // car_rad
+    prob.p(8) = 1.0; // w_pos
+    prob.p(9) = 1.0; // w_vel
+    prob.p(10) = 0.1; // w_theta
+    prob.p(11) = 0.1; // w_acc
+    prob.p(12) = 1.0; // w_steer
 
     double dt = 0.1;
 
-    // Compute analytical derivatives
-    Model::compute_dynamics(kp, IntegratorType::RUNGE_KUTTA_4, dt);
-    Model::compute_constraints(kp);
-    Model::compute_cost_exact(kp);
+    // Compute analytical values and derivatives
+    iter.f_resid = Model::integrate(iter.x, iter.u, prob.p, dt, IntegratorType::RUNGE_KUTTA_4);
+    Model::eval_stage_values(iter, prob);
+    Model::eval_dynamics_linearization(iter, prob, IntegratorType::RUNGE_KUTTA_4, dt, lin);
+    Model::template eval_stage_linearization<double, 1>(iter, prob, lin);
 
     // Save analytical values
-    auto A_an = kp.A;
-    auto B_an = kp.B;
-    auto C_an = kp.C;
-    auto D_an = kp.D;
-    auto q_an = kp.q;
-    auto r_an = kp.r;
-    (void)kp.f_resid; // Used implicitly via FD perturbation
-    (void)kp.g_val;
-    (void)kp.cost;
+    auto A_an = lin.A;
+    auto B_an = lin.B;
+    auto C_an = lin.C;
+    auto D_an = lin.D;
+    auto q_an = lin.q;
+    auto r_an = lin.r;
 
     double eps = 1e-6;
 
     // --- Verify A = df/dx via central FD ---
     for (int j = 0; j < NX; ++j) {
-        KnotPoint<double, NX, NU, NC, NP> kp_p = kp, kp_m = kp;
-        kp_p.x(j) += eps;
-        kp_m.x(j) -= eps;
-        Model::compute_dynamics(kp_p, IntegratorType::RUNGE_KUTTA_4, dt);
-        Model::compute_dynamics(kp_m, IntegratorType::RUNGE_KUTTA_4, dt);
+        auto iter_p = iter, iter_m = iter;
+        iter_p.x(j) += eps;
+        iter_m.x(j) -= eps;
+        const auto f_p
+            = Model::integrate(iter_p.x, iter_p.u, prob.p, dt, IntegratorType::RUNGE_KUTTA_4);
+        const auto f_m
+            = Model::integrate(iter_m.x, iter_m.u, prob.p, dt, IntegratorType::RUNGE_KUTTA_4);
         for (int i = 0; i < NX; ++i) {
-            double fd = (kp_p.f_resid(i) - kp_m.f_resid(i)) / (2 * eps);
+            double fd = (f_p(i) - f_m(i)) / (2 * eps);
             EXPECT_NEAR(A_an(i, j), fd, 1e-4)
                 << "A(" << i << "," << j << ") mismatch: analytical=" << A_an(i, j) << " fd=" << fd;
         }
@@ -380,62 +412,64 @@ TEST(SolverQualityTest, FiniteDifferenceJacobianVerification)
 
     // --- Verify B = df/du via central FD ---
     for (int j = 0; j < NU; ++j) {
-        KnotPoint<double, NX, NU, NC, NP> kp_p = kp, kp_m = kp;
-        kp_p.u(j) += eps;
-        kp_m.u(j) -= eps;
-        Model::compute_dynamics(kp_p, IntegratorType::RUNGE_KUTTA_4, dt);
-        Model::compute_dynamics(kp_m, IntegratorType::RUNGE_KUTTA_4, dt);
+        auto iter_p = iter, iter_m = iter;
+        iter_p.u(j) += eps;
+        iter_m.u(j) -= eps;
+        const auto f_p
+            = Model::integrate(iter_p.x, iter_p.u, prob.p, dt, IntegratorType::RUNGE_KUTTA_4);
+        const auto f_m
+            = Model::integrate(iter_m.x, iter_m.u, prob.p, dt, IntegratorType::RUNGE_KUTTA_4);
         for (int i = 0; i < NX; ++i) {
-            double fd = (kp_p.f_resid(i) - kp_m.f_resid(i)) / (2 * eps);
+            double fd = (f_p(i) - f_m(i)) / (2 * eps);
             EXPECT_NEAR(B_an(i, j), fd, 1e-4) << "B(" << i << "," << j << ") mismatch";
         }
     }
 
     // --- Verify C = dg/dx via central FD ---
     for (int j = 0; j < NX; ++j) {
-        KnotPoint<double, NX, NU, NC, NP> kp_p = kp, kp_m = kp;
-        kp_p.x(j) += eps;
-        kp_m.x(j) -= eps;
-        Model::compute_constraints(kp_p);
-        Model::compute_constraints(kp_m);
+        auto iter_p = iter, iter_m = iter;
+        iter_p.x(j) += eps;
+        iter_m.x(j) -= eps;
+        Model::eval_stage_values(iter_p, prob);
+        Model::eval_stage_values(iter_m, prob);
         for (int i = 0; i < NC; ++i) {
-            double fd = (kp_p.g_val(i) - kp_m.g_val(i)) / (2 * eps);
+            double fd = (iter_p.g_val(i) - iter_m.g_val(i)) / (2 * eps);
             EXPECT_NEAR(C_an(i, j), fd, 1e-4) << "C(" << i << "," << j << ") mismatch";
         }
     }
 
     // --- Verify D = dg/du via central FD ---
     for (int j = 0; j < NU; ++j) {
-        KnotPoint<double, NX, NU, NC, NP> kp_p = kp, kp_m = kp;
-        kp_p.u(j) += eps;
-        kp_m.u(j) -= eps;
-        Model::compute_constraints(kp_p);
-        Model::compute_constraints(kp_m);
+        auto iter_p = iter, iter_m = iter;
+        iter_p.u(j) += eps;
+        iter_m.u(j) -= eps;
+        Model::eval_stage_values(iter_p, prob);
+        Model::eval_stage_values(iter_m, prob);
         for (int i = 0; i < NC; ++i) {
-            double fd = (kp_p.g_val(i) - kp_m.g_val(i)) / (2 * eps);
+            double fd = (iter_p.g_val(i) - iter_m.g_val(i)) / (2 * eps);
             EXPECT_NEAR(D_an(i, j), fd, 1e-4) << "D(" << i << "," << j << ") mismatch";
         }
     }
 
     // --- Verify q = dcost/dx via central FD ---
     for (int j = 0; j < NX; ++j) {
-        KnotPoint<double, NX, NU, NC, NP> kp_p = kp, kp_m = kp;
-        kp_p.x(j) += eps;
-        kp_m.x(j) -= eps;
-        Model::compute_cost_exact(kp_p);
-        Model::compute_cost_exact(kp_m);
-        double fd = (kp_p.cost - kp_m.cost) / (2 * eps);
+        auto iter_p = iter, iter_m = iter;
+        iter_p.x(j) += eps;
+        iter_m.x(j) -= eps;
+        Model::eval_stage_values(iter_p, prob);
+        Model::eval_stage_values(iter_m, prob);
+        double fd = (iter_p.cost - iter_m.cost) / (2 * eps);
         EXPECT_NEAR(q_an(j), fd, 1e-4) << "q(" << j << ") mismatch";
     }
 
     // --- Verify r = dcost/du via central FD ---
     for (int j = 0; j < NU; ++j) {
-        KnotPoint<double, NX, NU, NC, NP> kp_p = kp, kp_m = kp;
-        kp_p.u(j) += eps;
-        kp_m.u(j) -= eps;
-        Model::compute_cost_exact(kp_p);
-        Model::compute_cost_exact(kp_m);
-        double fd = (kp_p.cost - kp_m.cost) / (2 * eps);
+        auto iter_p = iter, iter_m = iter;
+        iter_p.u(j) += eps;
+        iter_m.u(j) -= eps;
+        Model::eval_stage_values(iter_p, prob);
+        Model::eval_stage_values(iter_m, prob);
+        double fd = (iter_p.cost - iter_m.cost) / (2 * eps);
         EXPECT_NEAR(r_an(j), fd, 1e-4) << "r(" << j << ") mismatch";
     }
 }
@@ -444,79 +478,84 @@ TEST(SolverQualityTest, ExactLagrangianHessianFiniteDifferenceVerification)
 {
     using Model = CarModel;
     constexpr int NX = 4, NU = 2, NC = 5, NP = 13;
-    using Knot = KnotPoint<double, NX, NU, NC, NP>;
+    using IterStage = StageIterate<double, NX, NU, NC>;
+    using ProbStage = StageProblemData<double, NC, NP>;
+    using LinStage = StageLinearization<double, NX, NU, NC>;
 
-    auto make_base_knot = []() {
-        Knot kp;
-        kp.set_zero();
+    ProbStage prob;
+    prob.set_zero();
+    prob.p(0) = 5.0; // v_ref
+    prob.p(1) = 10.0; // x_ref
+    prob.p(2) = 2.0; // y_ref
+    prob.p(3) = 20.0; // obs_x
+    prob.p(4) = 3.0; // obs_y
+    prob.p(5) = 1.5; // obs_rad
+    prob.p(6) = 2.5; // L
+    prob.p(7) = 1.0; // car_rad
+    prob.p(8) = 1.0; // w_pos
+    prob.p(9) = 1.0; // w_vel
+    prob.p(10) = 0.1; // w_theta
+    prob.p(11) = 0.1; // w_acc
+    prob.p(12) = 1.0; // w_steer
 
-        kp.x(0) = 5.0;
-        kp.x(1) = 1.0;
-        kp.x(2) = 0.3;
-        kp.x(3) = 8.0;
-        kp.u(0) = 1.5;
-        kp.u(1) = 0.2;
+    auto make_base_iter = []() {
+        IterStage iter;
+        iter.set_zero();
 
-        kp.p(0) = 5.0; // v_ref
-        kp.p(1) = 10.0; // x_ref
-        kp.p(2) = 2.0; // y_ref
-        kp.p(3) = 20.0; // obs_x
-        kp.p(4) = 3.0; // obs_y
-        kp.p(5) = 1.5; // obs_rad
-        kp.p(6) = 2.5; // L
-        kp.p(7) = 1.0; // car_rad
-        kp.p(8) = 1.0; // w_pos
-        kp.p(9) = 1.0; // w_vel
-        kp.p(10) = 0.1; // w_theta
-        kp.p(11) = 0.1; // w_acc
-        kp.p(12) = 1.0; // w_steer
+        iter.x(0) = 5.0;
+        iter.x(1) = 1.0;
+        iter.x(2) = 0.3;
+        iter.x(3) = 8.0;
+        iter.u(0) = 1.5;
+        iter.u(1) = 0.2;
 
         // Exact mode includes lambda-weighted constraint Hessians.
-        kp.lam(4) = 0.7;
-        return kp;
+        iter.lam(4) = 0.7;
+        return iter;
     };
 
     auto compute_lagrangian_gradient
-        = [](const Knot& input, MSVec<double, NX>& grad_x, MSVec<double, NU>& grad_u) {
-              Knot tmp = input;
-              Model::compute_constraints(tmp);
-              Model::compute_cost_exact(tmp);
+        = [&](const IterStage& input, MSVec<double, NX>& grad_x, MSVec<double, NU>& grad_u) {
+              LinStage tmp_lin;
+              tmp_lin.set_zero();
+              Model::template eval_stage_linearization<double, 1>(input, prob, tmp_lin);
 
-              grad_x = tmp.q;
-              grad_u = tmp.r;
+              grad_x = tmp_lin.q;
+              grad_u = tmp_lin.r;
               for (int c = 0; c < NC; ++c) {
                   for (int i = 0; i < NX; ++i) {
-                      grad_x(i) += tmp.C(c, i) * tmp.lam(c);
+                      grad_x(i) += tmp_lin.C(c, i) * input.lam(c);
                   }
                   for (int i = 0; i < NU; ++i) {
-                      grad_u(i) += tmp.D(c, i) * tmp.lam(c);
+                      grad_u(i) += tmp_lin.D(c, i) * input.lam(c);
                   }
               }
           };
 
-    Knot kp = make_base_knot();
-    Model::compute_constraints(kp);
-    Model::compute_cost_exact(kp);
+    IterStage iter = make_base_iter();
+    LinStage lin;
+    lin.set_zero();
+    Model::template eval_stage_linearization<double, 1>(iter, prob, lin);
 
-    const auto Q_an = kp.Q;
-    const auto R_an = kp.R;
-    const auto H_an = kp.H;
+    const auto Q_an = lin.Q;
+    const auto R_an = lin.R;
+    const auto H_an = lin.H;
 
     constexpr double eps = 1e-5;
     constexpr double tol = 1e-3;
 
     for (int j = 0; j < NX; ++j) {
-        Knot kp_p = kp;
-        Knot kp_m = kp;
-        kp_p.x(j) += eps;
-        kp_m.x(j) -= eps;
+        IterStage iter_p = iter;
+        IterStage iter_m = iter;
+        iter_p.x(j) += eps;
+        iter_m.x(j) -= eps;
 
         MSVec<double, NX> grad_x_p;
         MSVec<double, NX> grad_x_m;
         MSVec<double, NU> grad_u_p;
         MSVec<double, NU> grad_u_m;
-        compute_lagrangian_gradient(kp_p, grad_x_p, grad_u_p);
-        compute_lagrangian_gradient(kp_m, grad_x_m, grad_u_m);
+        compute_lagrangian_gradient(iter_p, grad_x_p, grad_u_p);
+        compute_lagrangian_gradient(iter_m, grad_x_m, grad_u_m);
 
         for (int i = 0; i < NX; ++i) {
             const double fd = (grad_x_p(i) - grad_x_m(i)) / (2.0 * eps);
@@ -532,17 +571,17 @@ TEST(SolverQualityTest, ExactLagrangianHessianFiniteDifferenceVerification)
     }
 
     for (int j = 0; j < NU; ++j) {
-        Knot kp_p = kp;
-        Knot kp_m = kp;
-        kp_p.u(j) += eps;
-        kp_m.u(j) -= eps;
+        IterStage iter_p = iter;
+        IterStage iter_m = iter;
+        iter_p.u(j) += eps;
+        iter_m.u(j) -= eps;
 
         MSVec<double, NX> grad_x_p;
         MSVec<double, NX> grad_x_m;
         MSVec<double, NU> grad_u_p;
         MSVec<double, NU> grad_u_m;
-        compute_lagrangian_gradient(kp_p, grad_x_p, grad_u_p);
-        compute_lagrangian_gradient(kp_m, grad_x_m, grad_u_m);
+        compute_lagrangian_gradient(iter_p, grad_x_p, grad_u_p);
+        compute_lagrangian_gradient(iter_m, grad_x_m, grad_u_m);
 
         for (int i = 0; i < NU; ++i) {
             const double fd = (grad_u_p(i) - grad_u_m(i)) / (2.0 * eps);

@@ -13,7 +13,6 @@
 
 namespace minisolver {
 
-// SFINAE: detect if Model provides analytical continuous Jacobians
 namespace detail {
     template <typename M, typename T, typename = void>
     struct has_jacobian_continuous : std::false_type { };
@@ -27,7 +26,6 @@ namespace detail {
     template <typename M, typename T>
     inline constexpr bool has_jacobian_continuous_v = has_jacobian_continuous<M, T>::value;
 
-    // SFINAE: detect if Model provides dynamics_continuous()
     template <typename M, typename T, typename = void>
     struct has_dynamics_continuous : std::false_type { };
 
@@ -56,22 +54,23 @@ public:
     static const int NC = Model::NC;
     static const int NP = Model::NP;
 
-    using Knot = KnotPoint<double, NX, NU, NC, NP>;
+    using IterStage = StageIterate<double, NX, NU, NC>;
+    using ProbStage = StageProblemData<double, NC, NP>;
+    using LinStage = StageLinearization<double, NX, NU, NC>;
 
-    // Primary interface: replaces Model::compute_dynamics for implicit types.
-    // Writes f_resid (x_next), A (df/dx_discrete), B (df/du_discrete) to kp.
-    static void compute_dynamics(
-        Knot& kp, IntegratorType type, double dt, const NewtonConfig& config = {})
+    // Full dynamics evaluation (writes f_resid to iter and discrete A, B to lin).
+    static void compute_dynamics(IterStage& iter, const ProbStage& prob, IntegratorType type,
+        double dt, LinStage& lin, const NewtonConfig& config = {})
     {
         switch (type) {
         case IntegratorType::EULER_IMPLICIT:
-            backward_euler(kp, dt, config);
+            backward_euler(iter.x, iter.u, prob.p, dt, config, &iter.f_resid, lin);
             break;
         case IntegratorType::GAUSS_LEGENDRE_2:
-            implicit_midpoint(kp, dt, config);
+            implicit_midpoint(iter.x, iter.u, prob.p, dt, config, &iter.f_resid, lin);
             break;
         case IntegratorType::GAUSS_LEGENDRE_4:
-            compute_gauss_legendre_2(kp, dt, config);
+            compute_gauss_legendre_2(iter.x, iter.u, prob.p, dt, config, &iter.f_resid, lin);
             break;
         default:
             detail::reject_invalid_argument(
@@ -79,14 +78,35 @@ public:
         }
     }
 
-    // Standalone integrate (for rollout_dynamics and line search rollout).
+    // Linearization-only entry (reads const iter, reuses converged iter.f_resid when valid for
+    // 1-stage implicit methods so Newton is not re-run after an accepted line-search trial).
+    static void eval_dynamics_linearization(const IterStage& iter, const ProbStage& prob,
+        IntegratorType type, double dt, LinStage& lin, const NewtonConfig& config = {})
+    {
+        switch (type) {
+        case IntegratorType::EULER_IMPLICIT:
+            backward_euler(iter.x, iter.u, prob.p, dt, config, nullptr, lin, &iter.f_resid);
+            break;
+        case IntegratorType::GAUSS_LEGENDRE_2:
+            implicit_midpoint(iter.x, iter.u, prob.p, dt, config, nullptr, lin, &iter.f_resid);
+            break;
+        case IntegratorType::GAUSS_LEGENDRE_4:
+            compute_gauss_legendre_2(iter.x, iter.u, prob.p, dt, config, nullptr, lin);
+            break;
+        default:
+            detail::reject_invalid_argument(
+                "ImplicitIntegrator received unsupported integrator type");
+        }
+    }
+
+    // Standalone state-only integrate (used in rollout_dynamics and value-only line-search trials;
+    // skips sensitivity LU factorization completely).
     static MSVec<double, NX> integrate(const MSVec<double, NX>& x, const MSVec<double, NU>& u,
         const MSVec<double, NP>& p, double dt, IntegratorType type, const NewtonConfig& config = {})
     {
         MSVec<double, NX> z = x;
 
         if (type == IntegratorType::GAUSS_LEGENDRE_2) {
-            // Implicit midpoint
             auto eval = [&](const MSVec<double, NX>& z_in, MSVec<double, NX>& F,
                             MSMat<double, NX, NX>& J) {
                 MSVec<double, NX> m = (x + z_in) * 0.5;
@@ -99,7 +119,6 @@ public:
                 return invalid_state();
             }
         } else if (type == IntegratorType::GAUSS_LEGENDRE_4) {
-            // Gauss-Legendre 2-stage: coupled 2*NX system
             constexpr int N2 = 2 * NX;
             constexpr double sqrt3 = 1.7320508075688772;
             constexpr double a11 = 0.25;
@@ -137,7 +156,6 @@ public:
             auto k2 = K.template tail<NX>();
             z = x + (k1 + k2) * (dt * 0.5);
         } else if (type == IntegratorType::EULER_IMPLICIT) {
-            // Backward Euler (default)
             auto eval = [&](const MSVec<double, NX>& z_in, MSVec<double, NX>& F,
                             MSMat<double, NX, NX>& J) {
                 auto jac = get_continuous_jacobians(z_in, u, p);
@@ -156,7 +174,6 @@ public:
     }
 
 private:
-    // Get continuous Jacobians: analytical if available, numerical otherwise.
     static ContinuousJacobians<double, NX, NU> get_continuous_jacobians(
         const MSVec<double, NX>& x, const MSVec<double, NU>& u, const MSVec<double, NP>& p)
     {
@@ -167,23 +184,21 @@ private:
         }
     }
 
-    // Compute M^{-1} via one LU factorization with matrix RHS.
-    // M = I - dt*Jx is not symmetric in general, so LLT is invalid.
     static bool invert_matrix(const MSMat<double, NX, NX>& M, MSMat<double, NX, NX>& M_inv)
     {
         MSMat<double, NX, NX> I = MSMat<double, NX, NX>::Identity();
         return MatOps::lu_solve_matrix(M, I, M_inv);
     }
 
-    static void mark_jacobians_invalid(Knot& kp)
+    static void mark_jacobians_invalid(LinStage& lin)
     {
         const double nan = std::numeric_limits<double>::quiet_NaN();
         for (int i = 0; i < NX; ++i) {
             for (int j = 0; j < NX; ++j) {
-                kp.A(i, j) = nan;
+                lin.A(i, j) = nan;
             }
             for (int j = 0; j < NU; ++j) {
-                kp.B(i, j) = nan;
+                lin.B(i, j) = nan;
             }
         }
     }
@@ -198,107 +213,115 @@ private:
         return z;
     }
 
-    static void mark_dynamics_invalid(Knot& kp)
+    static void mark_dynamics_invalid(MSVec<double, NX>* f_out, LinStage& lin)
     {
-        kp.f_resid = invalid_state();
-        mark_jacobians_invalid(kp);
+        if (f_out) {
+            *f_out = invalid_state();
+        }
+        mark_jacobians_invalid(lin);
     }
 
     // --- Backward Euler ---
-    // Solve: z = x + dt * f(z, u)
-    // Jacobians: A = (I - dt*Jf)^{-1}, B = A * dt * Ju
-    static void backward_euler(Knot& kp, double dt, const NewtonConfig& config)
+    static void backward_euler(const MSVec<double, NX>& x, const MSVec<double, NU>& u,
+        const MSVec<double, NP>& p, double dt, const NewtonConfig& config, MSVec<double, NX>* f_out,
+        LinStage& lin, const MSVec<double, NX>* cached_z = nullptr)
     {
-        const auto& x = kp.x;
-        const auto& u = kp.u;
-        const auto& p = kp.p;
+        MSVec<double, NX> z = x;
+        bool converged = false;
 
-        MSVec<double, NX> z = x; // initial guess
-
-        auto eval
-            = [&](const MSVec<double, NX>& z_in, MSVec<double, NX>& F, MSMat<double, NX, NX>& J) {
-                  auto jac = get_continuous_jacobians(z_in, u, p);
-                  F = z_in - x - Model::dynamics_continuous(z_in, u, p) * dt;
-                  J = MSMat<double, NX, NX>::Identity() - jac.Jx * dt;
-              };
-
-        NewtonSolver<double, NX> ns;
-        if (!ns.solve(z, eval, config)) {
-            mark_dynamics_invalid(kp);
-            return;
+        if (cached_z && MatOps::all_finite(*cached_z)) {
+            const MSVec<double, NX> resid
+                = (*cached_z) - x - Model::dynamics_continuous(*cached_z, u, p) * dt;
+            if (MatOps::all_finite(resid) && MatOps::norm_inf(resid) < config.tol) {
+                z = *cached_z;
+                converged = true;
+            }
         }
 
-        // Compute Jacobians at converged point
+        if (!converged) {
+            auto eval = [&](const MSVec<double, NX>& z_in, MSVec<double, NX>& F,
+                            MSMat<double, NX, NX>& J) {
+                auto jac = get_continuous_jacobians(z_in, u, p);
+                F = z_in - x - Model::dynamics_continuous(z_in, u, p) * dt;
+                J = MSMat<double, NX, NX>::Identity() - jac.Jx * dt;
+            };
+            NewtonSolver<double, NX> ns;
+            if (!ns.solve(z, eval, config)) {
+                mark_dynamics_invalid(f_out, lin);
+                return;
+            }
+        }
+
+        if (f_out) {
+            *f_out = z;
+        }
+
         auto jac = get_continuous_jacobians(z, u, p);
-
-        kp.f_resid = z;
-
-        // A = (I - dt * Jf)^{-1}
         MSMat<double, NX, NX> M = MSMat<double, NX, NX>::Identity() - jac.Jx * dt;
         MSMat<double, NX, NX> M_inv;
         if (invert_matrix(M, M_inv)) {
-            kp.A = M_inv;
-            kp.B.noalias() = M_inv * (jac.Ju * dt);
+            lin.A = M_inv;
+            lin.B.noalias() = M_inv * (jac.Ju * dt);
         } else {
-            mark_jacobians_invalid(kp);
+            mark_jacobians_invalid(lin);
         }
     }
 
-    // --- Implicit Midpoint ---
-    // Solve: z = x + dt * f((x+z)/2, u)
-    // Jacobians at midpoint m = (x+z)/2:
-    //   A = (I - dt/2 * Jf(m))^{-1} * (I + dt/2 * Jf(m))
-    //   B = (I - dt/2 * Jf(m))^{-1} * dt * Ju(m)
-    static void implicit_midpoint(Knot& kp, double dt, const NewtonConfig& config)
+    // --- Implicit Midpoint (Gauss-Legendre 1-stage / order 2) ---
+    static void implicit_midpoint(const MSVec<double, NX>& x, const MSVec<double, NU>& u,
+        const MSVec<double, NP>& p, double dt, const NewtonConfig& config, MSVec<double, NX>* f_out,
+        LinStage& lin, const MSVec<double, NX>* cached_z = nullptr)
     {
-        const auto& x = kp.x;
-        const auto& u = kp.u;
-        const auto& p = kp.p;
-
         MSVec<double, NX> z = x;
+        bool converged = false;
 
-        auto eval
-            = [&](const MSVec<double, NX>& z_in, MSVec<double, NX>& F, MSMat<double, NX, NX>& J) {
-                  MSVec<double, NX> m = (x + z_in) * 0.5;
-                  auto jac = get_continuous_jacobians(m, u, p);
-                  F = z_in - x - Model::dynamics_continuous(m, u, p) * dt;
-                  J = MSMat<double, NX, NX>::Identity() - jac.Jx * (dt * 0.5);
-              };
-
-        NewtonSolver<double, NX> ns;
-        if (!ns.solve(z, eval, config)) {
-            mark_dynamics_invalid(kp);
-            return;
+        if (cached_z && MatOps::all_finite(*cached_z)) {
+            const MSVec<double, NX> m_cand = (x + (*cached_z)) * 0.5;
+            const MSVec<double, NX> resid
+                = (*cached_z) - x - Model::dynamics_continuous(m_cand, u, p) * dt;
+            if (MatOps::all_finite(resid) && MatOps::norm_inf(resid) < config.tol) {
+                z = *cached_z;
+                converged = true;
+            }
         }
 
-        // Jacobians at midpoint
+        if (!converged) {
+            auto eval = [&](const MSVec<double, NX>& z_in, MSVec<double, NX>& F,
+                            MSMat<double, NX, NX>& J) {
+                MSVec<double, NX> m = (x + z_in) * 0.5;
+                auto jac = get_continuous_jacobians(m, u, p);
+                F = z_in - x - Model::dynamics_continuous(m, u, p) * dt;
+                J = MSMat<double, NX, NX>::Identity() - jac.Jx * (dt * 0.5);
+            };
+            NewtonSolver<double, NX> ns;
+            if (!ns.solve(z, eval, config)) {
+                mark_dynamics_invalid(f_out, lin);
+                return;
+            }
+        }
+
+        if (f_out) {
+            *f_out = z;
+        }
+
         MSVec<double, NX> m = (x + z) * 0.5;
         auto jac = get_continuous_jacobians(m, u, p);
-
-        kp.f_resid = z;
 
         MSMat<double, NX, NX> M_minus = MSMat<double, NX, NX>::Identity() - jac.Jx * (dt * 0.5);
         MSMat<double, NX, NX> M_plus = MSMat<double, NX, NX>::Identity() + jac.Jx * (dt * 0.5);
         MSMat<double, NX, NX> M_minus_inv;
         if (invert_matrix(M_minus, M_minus_inv)) {
-            kp.A.noalias() = M_minus_inv * M_plus;
-            kp.B.noalias() = M_minus_inv * (jac.Ju * dt);
+            lin.A.noalias() = M_minus_inv * M_plus;
+            lin.B.noalias() = M_minus_inv * (jac.Ju * dt);
         } else {
-            mark_jacobians_invalid(kp);
+            mark_jacobians_invalid(lin);
         }
     }
 
     // --- Gauss-Legendre 2-stage (order 4) ---
-    // Butcher tableau:
-    //   c1=1/2-√3/6, c2=1/2+√3/6
-    //   a11=1/4, a12=1/4-√3/6, a21=1/4+√3/6, a22=1/4
-    //   b1=1/2, b2=1/2
-    //
-    // Coupled system of 2*NX unknowns: K = [k1; k2]
-    //   k1 = f(x + dt*(a11*k1 + a12*k2), u)
-    //   k2 = f(x + dt*(a21*k1 + a22*k2), u)
-    // x_next = x + dt*(b1*k1 + b2*k2)
-    static void compute_gauss_legendre_2(Knot& kp, double dt, const NewtonConfig& config)
+    static void compute_gauss_legendre_2(const MSVec<double, NX>& x, const MSVec<double, NU>& u,
+        const MSVec<double, NP>& p, double dt, const NewtonConfig& config, MSVec<double, NX>* f_out,
+        LinStage& lin)
     {
         constexpr int N2 = 2 * NX;
         constexpr double sqrt3 = 1.7320508075688772;
@@ -307,11 +330,6 @@ private:
         constexpr double a21 = 0.25 + sqrt3 / 6.0;
         constexpr double a22 = 0.25;
 
-        const auto& x = kp.x;
-        const auto& u = kp.u;
-        const auto& p = kp.p;
-
-        // Initial guess: k1 = k2 = f(x, u)
         MSVec<double, NX> f0 = Model::dynamics_continuous(x, u, p);
         MSVec<double, N2> K;
         K.template head<NX>() = f0;
@@ -339,8 +357,6 @@ private:
                   F.template head<NX>() = k1 - f1;
                   F.template tail<NX>() = k2 - f2;
 
-                  // J = [I - dt*a11*Jx1,  -dt*a12*Jx1]
-                  //     [-dt*a21*Jx2,      I - dt*a22*Jx2]
                   MSMat<double, NX, NX> I_NX = MSMat<double, NX, NX>::Identity();
                   J.template block<NX, NX>(0, 0) = I_NX - jac1_final.Jx * (dt * a11);
                   J.template block<NX, NX>(0, NX) = -jac1_final.Jx * (dt * a12);
@@ -350,23 +366,21 @@ private:
 
         NewtonSolver<double, N2> ns;
         if (!ns.solve(K, eval, config)) {
-            mark_dynamics_invalid(kp);
+            mark_dynamics_invalid(f_out, lin);
             return;
         }
 
         auto k1 = K.template head<NX>();
         auto k2 = K.template tail<NX>();
 
-        kp.f_resid = x + (k1 + k2) * (dt * 0.5);
+        if (f_out) {
+            *f_out = x + (k1 + k2) * (dt * 0.5);
+        }
         if (!have_final_jacobians) {
-            mark_dynamics_invalid(kp);
+            mark_dynamics_invalid(f_out, lin);
             return;
         }
 
-        // Discrete Jacobians via implicit function theorem.
-        // At convergence dR/dK * dK/dx + dR/dx = 0, so dK/dx = -JK^{-1} * Jx_RHS.
-        // Then A = I + dt*0.5*(dk1/dx + dk2/dx).
-        // Build JK (same structure as Newton Jacobian)
         MSMat<double, N2, N2> JK;
         MSMat<double, NX, NX> I_NX = MSMat<double, NX, NX>::Identity();
         JK.template block<NX, NX>(0, 0) = I_NX - jac1_final.Jx * (dt * a11);
@@ -374,7 +388,6 @@ private:
         JK.template block<NX, NX>(NX, 0) = -jac2_final.Jx * (dt * a21);
         JK.template block<NX, NX>(NX, NX) = I_NX - jac2_final.Jx * (dt * a22);
 
-        // Solve both dK/dx and dK/du with one LU factorization of the same JK.
         constexpr int NRHS = NX + NU;
         MSMat<double, N2, NRHS> RHS;
         for (int i = 0; i < NX; ++i) {
@@ -390,47 +403,22 @@ private:
 
         MSMat<double, N2, NRHS> dK;
         if (!MatOps::lu_solve_matrix(JK, RHS, dK)) {
-            mark_jacobians_invalid(kp);
+            mark_jacobians_invalid(lin);
             return;
         }
 
         for (int i = 0; i < NX; ++i) {
             for (int j = 0; j < NX; ++j) {
-                kp.A(i, j) = (i == j ? 1.0 : 0.0) + (dK(i, j) + dK(i + NX, j)) * (dt * 0.5);
+                lin.A(i, j) = (i == j ? 1.0 : 0.0) + (dK(i, j) + dK(i + NX, j)) * (dt * 0.5);
             }
             for (int j = 0; j < NU; ++j) {
-                kp.B(i, j) = (dK(i, NX + j) + dK(i + NX, NX + j)) * (dt * 0.5);
+                lin.B(i, j) = (dK(i, NX + j) + dK(i + NX, NX + j)) * (dt * 0.5);
             }
         }
     }
 };
 
-// Dispatch: route to implicit or explicit integrator based on type.
-// Implicit integration requires continuous dynamics; silently falling back to
-// a model's explicit discrete map gives the wrong method while looking valid.
 namespace detail {
-    template <typename Model, typename Knot>
-    void dispatch_compute_dynamics(
-        Knot& kp, IntegratorType type, double dt, const NewtonConfig& newton_config = {})
-    {
-        if constexpr (has_generated_integrator_v<Model>) {
-            if (Model::generated_integrator == IntegratorType::DISCRETE
-                && type != IntegratorType::DISCRETE) {
-                reject_invalid_argument("Next(state) dynamics require IntegratorType::DISCRETE");
-            }
-        }
-        if (is_implicit_integrator(type)) {
-            if constexpr (has_dynamics_continuous_v<Model, double>) {
-                ImplicitIntegrator<Model>::compute_dynamics(kp, type, dt, newton_config);
-                return;
-            } else {
-                reject_invalid_argument(
-                    "Implicit integrator requires Model::dynamics_continuous()");
-            }
-        }
-        Model::compute_dynamics(kp, type, dt);
-    }
-
     template <typename Model>
     MSVec<double, Model::NX> dispatch_integrate(const MSVec<double, Model::NX>& x,
         const MSVec<double, Model::NU>& u, const MSVec<double, Model::NP>& p, double dt,
@@ -451,6 +439,53 @@ namespace detail {
             }
         }
         return Model::integrate(x, u, p, dt, type);
+    }
+
+    template <typename Model, typename IterStage, typename ProbStage, typename LinStage>
+    void dispatch_compute_dynamics(IterStage& iter, const ProbStage& prob, IntegratorType type,
+        double dt, LinStage& lin, const NewtonConfig& newton_config = {})
+    {
+        if constexpr (has_generated_integrator_v<Model>) {
+            if (Model::generated_integrator == IntegratorType::DISCRETE
+                && type != IntegratorType::DISCRETE) {
+                reject_invalid_argument("Next(state) dynamics require IntegratorType::DISCRETE");
+            }
+        }
+        if (is_implicit_integrator(type)) {
+            if constexpr (has_dynamics_continuous_v<Model, double>) {
+                ImplicitIntegrator<Model>::compute_dynamics(
+                    iter, prob, type, dt, lin, newton_config);
+                return;
+            } else {
+                reject_invalid_argument(
+                    "Implicit integrator requires Model::dynamics_continuous()");
+            }
+        }
+        iter.f_resid = Model::integrate(iter.x, iter.u, prob.p, dt, type);
+        Model::template eval_dynamics_linearization<double>(iter, prob, type, dt, lin);
+    }
+
+    template <typename Model, typename IterStage, typename ProbStage, typename LinStage>
+    void dispatch_dynamics_linearization(const IterStage& iter, const ProbStage& prob,
+        IntegratorType type, double dt, LinStage& lin, const NewtonConfig& newton_config = {})
+    {
+        if constexpr (has_generated_integrator_v<Model>) {
+            if (Model::generated_integrator == IntegratorType::DISCRETE
+                && type != IntegratorType::DISCRETE) {
+                reject_invalid_argument("Next(state) dynamics require IntegratorType::DISCRETE");
+            }
+        }
+        if (is_implicit_integrator(type)) {
+            if constexpr (has_dynamics_continuous_v<Model, double>) {
+                ImplicitIntegrator<Model>::eval_dynamics_linearization(
+                    iter, prob, type, dt, lin, newton_config);
+                return;
+            } else {
+                reject_invalid_argument(
+                    "Implicit integrator requires Model::dynamics_continuous()");
+            }
+        }
+        Model::template eval_dynamics_linearization<double>(iter, prob, type, dt, lin);
     }
 } // namespace detail
 

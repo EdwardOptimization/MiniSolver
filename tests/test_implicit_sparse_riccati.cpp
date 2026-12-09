@@ -35,10 +35,11 @@ template <typename BaseModel> struct CountingFusedModel : public BaseModel {
     template <typename T>
     static void compute_fused_riccati_step(const MSMat<T, BaseModel::NX, BaseModel::NX>& Vxx,
         const MSVec<T, BaseModel::NX>& Vx,
-        KnotPoint<T, BaseModel::NX, BaseModel::NU, BaseModel::NC, BaseModel::NP>& kp)
+        const StageLinearization<T, BaseModel::NX, BaseModel::NU, BaseModel::NC>& lin,
+        StageRiccatiWorkspace<T, BaseModel::NX, BaseModel::NU, BaseModel::NC>& ric)
     {
         ++fused_calls;
-        BaseModel::template compute_fused_riccati_step<T>(Vxx, Vx, kp);
+        BaseModel::template compute_fused_riccati_step<T>(Vxx, Vx, lin, ric);
     }
 };
 

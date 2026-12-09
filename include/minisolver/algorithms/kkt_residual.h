@@ -13,14 +13,14 @@ struct DualResidualResult {
 // Recover the dynamics costates with a discrete adjoint sweep, then measure the
 // remaining control stationarity residual. State stationarity is satisfied by
 // construction; x0 is fixed and therefore has no stationarity condition.
-template <typename TrajArray>
-DualResidualResult evaluate_reduced_dual_residual(const TrajArray& traj, int N)
+template <typename IterArray, typename LinArray>
+DualResidualResult evaluate_reduced_dual_residual(const IterArray& traj, const LinArray& lin, int N)
 {
-    using Knot = typename TrajArray::value_type;
+    using IterStage = typename IterArray::value_type;
 
-    MSVec<double, Knot::NX> costate_next = traj[N].q;
-    if constexpr (Knot::NC > 0) {
-        MatOps::mult_add_transA_v(costate_next, traj[N].C, traj[N].lam);
+    MSVec<double, IterStage::NX> costate_next = lin[N].q;
+    if constexpr (IterStage::NC > 0) {
+        MatOps::mult_add_transA_v(costate_next, lin[N].C, traj[N].lam);
     }
     if (!MatOps::all_finite(costate_next)) {
         return {};
@@ -28,12 +28,13 @@ DualResidualResult evaluate_reduced_dual_residual(const TrajArray& traj, int N)
 
     double max_dual_inf = 0.0;
     for (int k = N - 1; k >= 0; --k) {
-        const auto& kp = traj[k];
+        const auto& iter = traj[k];
+        const auto& l = lin[k];
 
-        MSVec<double, Knot::NU> control_stationarity = kp.r;
-        MatOps::mult_add_transA_v(control_stationarity, kp.B, costate_next);
-        if constexpr (Knot::NC > 0) {
-            MatOps::mult_add_transA_v(control_stationarity, kp.D, kp.lam);
+        MSVec<double, IterStage::NU> control_stationarity = l.r;
+        MatOps::mult_add_transA_v(control_stationarity, l.B, costate_next);
+        if constexpr (IterStage::NC > 0) {
+            MatOps::mult_add_transA_v(control_stationarity, l.D, iter.lam);
         }
         if (!MatOps::all_finite(control_stationarity)) {
             return {};
@@ -47,10 +48,10 @@ DualResidualResult evaluate_reduced_dual_residual(const TrajArray& traj, int N)
             max_dual_inf = control_inf;
         }
 
-        MSVec<double, Knot::NX> costate = kp.q;
-        MatOps::mult_add_transA_v(costate, kp.A, costate_next);
-        if constexpr (Knot::NC > 0) {
-            MatOps::mult_add_transA_v(costate, kp.C, kp.lam);
+        MSVec<double, IterStage::NX> costate = l.q;
+        MatOps::mult_add_transA_v(costate, l.A, costate_next);
+        if constexpr (IterStage::NC > 0) {
+            MatOps::mult_add_transA_v(costate, l.C, iter.lam);
         }
         if (!MatOps::all_finite(costate)) {
             return {};

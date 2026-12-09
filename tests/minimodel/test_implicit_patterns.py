@@ -31,14 +31,14 @@ def check_implicit_chain_pattern(integrator_type):
 
     # The selected implicit integrator has a solve/inverse in its discrete
     # Jacobian path, so the lower chain must keep transitive fill-in.
-    require(text, "T A_2_0 = kp.A(2,0);")
-    require(text, "T B_2_0 = kp.B(2,0);")
+    require(text, "T A_2_0 = ms_lin.A(2,0);")
+    require(text, "T B_2_0 = ms_lin.B(2,0);")
 
     # But the directed chain should not be widened into an undirected dense
     # component. That would be correct but slower and would hide whether the
     # integrator-specific pattern path is actually tighter.
-    reject(text, "T A_0_2 = kp.A(0,2);")
-    reject(text, "T A_0_1 = kp.A(0,1);")
+    reject(text, "T A_0_2 = ms_lin.A(0,2);")
+    reject(text, "T A_0_1 = ms_lin.A(0,1);")
 
 
 def test_implicit_riccati_pattern_keeps_inverse_fill_in():

@@ -134,29 +134,46 @@ struct CorpusTrackingModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
+        iter.cost_unscaled = static_cast<T>(5.0) * iter.x(0) * iter.x(0)
+            + static_cast<T>(0.25) * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>&) { }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.cost
-            = static_cast<T>(5.0) * kp.x(0) * kp.x(0) + static_cast<T>(0.25) * kp.u(0) * kp.u(0);
-        kp.q(0) = static_cast<T>(10.0) * kp.x(0);
-        kp.r(0) = static_cast<T>(0.5) * kp.u(0);
-        kp.Q(0, 0) = 10.0;
-        kp.R(0, 0) = 0.5;
-        kp.H.setZero();
+        eval_stage_values(iter, prob);
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.A(0, 0) = 1.0;
+        lin.B(0, 0) = dt;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = static_cast<T>(10.0) * iter.x(0);
+        lin.r(0) = static_cast<T>(0.5) * iter.u(0);
+        lin.Q(0, 0) = 10.0;
+        lin.R(0, 0) = 0.5;
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -176,10 +193,10 @@ struct CorpusL1SoftModel {
     static constexpr bool any_l2_constraints = false;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(soft_weight);
-        kp.l2_weight(0) = T(0);
+        prob.l1_weight(0) = T(soft_weight);
+        prob.l2_weight(0) = T(0);
     }
 
     template <typename T>
@@ -192,34 +209,52 @@ struct CorpusL1SoftModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
+        iter.g_unscaled(0) = iter.x(0) - static_cast<T>(1.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        const T diff = iter.x(0) - static_cast<T>(2.0);
+        iter.cost_unscaled = diff * diff + static_cast<T>(1e-3) * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.g_val(0) = kp.x(0) - static_cast<T>(1.0);
-        kp.C(0, 0) = 1.0;
-        kp.D(0, 0) = 0.0;
+        eval_stage_values(iter, prob);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        const T diff = kp.x(0) - static_cast<T>(2.0);
-        kp.cost = diff * diff + static_cast<T>(1e-3) * kp.u(0) * kp.u(0);
-        kp.q(0) = static_cast<T>(2.0) * diff;
-        kp.r(0) = static_cast<T>(2e-3) * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2e-3;
-        kp.H(0, 0) = 0.0;
+        lin.A(0, 0) = 1.0;
+        lin.B(0, 0) = dt;
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.C(0, 0) = 1.0;
+        lin.D(0, 0) = 0.0;
+        const T diff = iter.x(0) - static_cast<T>(2.0);
+        lin.q(0) = static_cast<T>(2.0) * diff;
+        lin.r(0) = static_cast<T>(2e-3) * iter.u(0);
+        lin.Q(0, 0) = 2.0;
+        lin.R(0, 0) = 2e-3;
+        lin.H(0, 0) = 0.0;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -243,36 +278,53 @@ struct CorpusBadlyScaledModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        const T residual = iter.x(0) - static_cast<T>(1.0);
+        iter.g_unscaled(0) = residual;
+        iter.g_unscaled(1) = static_cast<T>(1000.0) * residual;
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        const T residual = kp.x(0) - static_cast<T>(1.0);
-        kp.g_val(0) = residual;
-        kp.g_val(1) = static_cast<T>(1000.0) * residual;
-        kp.C(0, 0) = 1.0;
-        kp.C(1, 0) = 1000.0;
-        kp.D.setZero();
+        eval_stage_values(iter, prob);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = kp.x(0) * kp.x(0);
-        kp.q(0) = static_cast<T>(2.0) * kp.x(0);
-        kp.r.setZero();
-        kp.Q(0, 0) = 2.0;
-        kp.R.setIdentity();
-        kp.H.setZero();
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.C(0, 0) = 1.0;
+        lin.C(1, 0) = 1000.0;
+        lin.D.setZero();
+        lin.q(0) = static_cast<T>(2.0) * iter.x(0);
+        lin.r.setZero();
+        lin.Q(0, 0) = 2.0;
+        lin.R.setIdentity();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -299,93 +351,102 @@ struct CorpusObstacleSocModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double dt)
-    {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.f_resid(1) = kp.x(1) + kp.u(1) * dt;
-        kp.A.setIdentity();
-        kp.B.setZero();
-        kp.B(0, 0) = dt;
-        kp.B(1, 1) = dt;
-    }
-
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
         const T radius = static_cast<T>(1.0);
-        const T dx = kp.x(0);
-        const T dy = kp.x(1);
-        kp.g_val(0) = radius * radius - dx * dx - dy * dy;
-        kp.C(0, 0) = static_cast<T>(-2.0) * dx;
-        kp.C(0, 1) = static_cast<T>(-2.0) * dy;
-        kp.D.setZero();
-    }
-
-    template <typename T> static void compute_true_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        const T radius = static_cast<T>(1.0);
-        const T dx = kp.x(0);
-        const T dy = kp.x(1);
-        kp.g_true(0) = radius * radius - dx * dx - dy * dy;
+        const T dx = iter.x(0);
+        const T dy = iter.x(1);
+        iter.g_unscaled(0) = radius * radius - dx * dx - dy * dy;
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.cost_unscaled = static_cast<T>(0.0);
+        iter.cost = static_cast<T>(0.0);
     }
 
     template <typename T>
-    static void compute_soc_constraints(
-        const KnotPoint<T, NX, NU, NC, NP>&, KnotPoint<T, NX, NU, NC, NP>& trial_kp)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        compute_constraints(trial_kp);
-        compute_true_constraints(trial_kp);
+        eval_stage_values(iter, prob);
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void compute_soc_constraints(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageIterate<T, NX, NU, NC>& trial_iter)
     {
-        kp.cost = static_cast<T>(0.0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setZero();
-        kp.R.setIdentity();
-        kp.H.setZero();
+        const T radius = static_cast<T>(1.0);
+        const T dx = trial_iter.x(0);
+        const T dy = trial_iter.x(1);
+        trial_iter.g_unscaled(0) = radius * radius - dx * dx - dy * dy;
+        trial_iter.g_true = trial_iter.g_unscaled;
+        trial_iter.g_val = trial_iter.g_unscaled;
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.A.setIdentity();
+        lin.B.setZero();
+        lin.B(0, 0) = dt;
+        lin.B(1, 1) = dt;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.C(0, 0) = static_cast<T>(-2.0) * iter.x(0);
+        lin.C(0, 1) = static_cast<T>(-2.0) * iter.x(1);
+        lin.D.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setIdentity();
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
 class CorpusObstacleSocLinearSolver
-    : public LinearSolver<
-          Trajectory<KnotPoint<double, CorpusObstacleSocModel::NX, CorpusObstacleSocModel::NU,
-                         CorpusObstacleSocModel::NC, CorpusObstacleSocModel::NP>,
-              1>::TrajArray> {
+    : public LinearSolver<CorpusObstacleSocModel::NX, CorpusObstacleSocModel::NU,
+          CorpusObstacleSocModel::NC, CorpusObstacleSocModel::NP, 1> {
 public:
-    using TrajArray
-        = Trajectory<KnotPoint<double, CorpusObstacleSocModel::NX, CorpusObstacleSocModel::NU,
-                         CorpusObstacleSocModel::NC, CorpusObstacleSocModel::NP>,
-            1>::TrajArray;
+    using Base = LinearSolver<CorpusObstacleSocModel::NX, CorpusObstacleSocModel::NU,
+        CorpusObstacleSocModel::NC, CorpusObstacleSocModel::NP, 1>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
 
     bool soc_called = false;
     double observed_trial_obstacle_residual = 0.0;
 
-    LinearSolveResult solve(TrajArray&, int, double, double, InertiaStrategy, const SolverConfig&,
-        const TrajArray*) override
+    LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray&, int,
+        double, double, InertiaStrategy, const SolverConfig&, const DirArray*) override
     {
         return true;
     }
 
-    LinearSolveResult solve_soc(TrajArray& traj, const TrajArray& soc_rhs_traj, int N, double,
-        double, InertiaStrategy, const SolverConfig&) override
+    LinearSolveResult solve_soc(const IterArray&, const ProbArray&, const LinArray&,
+        const IterArray& soc_rhs_traj, DirArray& dir_out, int N, double, double, InertiaStrategy,
+        const SolverConfig&) override
     {
         soc_called = true;
         observed_trial_obstacle_residual = soc_rhs_traj[0].g_val(0);
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx.setZero();
-            traj[k].du.setZero();
-            traj[k].ds.setZero();
-            traj[k].dlam.setZero();
-            traj[k].dsoft_s.setZero();
+            dir_out[k].set_zero();
         }
-        traj[0].dx(0) = 1.0;
-        traj[0].ds(0) = -1.0;
+        dir_out[0].dx(0) = 1.0;
+        dir_out[0].ds(0) = -1.0;
         return true;
     }
 };
@@ -734,8 +795,12 @@ TEST(ReplayCorpusTest, SocNonlinearObstaclePathAttemptsAndAcceptsCorrection)
     constexpr int N = 0;
     constexpr int MAX_N = 1;
     using Model = CorpusObstacleSocModel;
-    using Knot = KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP>;
-    using TrajectoryType = Trajectory<Knot, MAX_N>;
+    using IterStage = StageIterate<double, Model::NX, Model::NU, Model::NC>;
+    using TrajectoryType = Trajectory<IterStage, MAX_N>;
+    using ProblemDataType = ProblemData<double, Model::NC, Model::NP, MAX_N>;
+    using LinArray
+        = std::array<StageLinearization<double, Model::NX, Model::NU, Model::NC>, MAX_N + 1>;
+    using DirArray = std::array<StageDirection<double, Model::NX, Model::NU, Model::NC>, MAX_N + 1>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -750,8 +815,10 @@ TEST(ReplayCorpusTest, SocNonlinearObstaclePathAttemptsAndAcceptsCorrection)
     FilterLineSearch<Model, MAX_N> line_search;
     CorpusObstacleSocLinearSolver linear_solver;
     TrajectoryType trajectory(N);
-    std::array<double, MAX_N> dt_traj {};
-    dt_traj.fill(0.1);
+    ProblemDataType problem(0.1);
+    LinArray active_lin {};
+    DirArray dir {};
+    DirArray dir_soc {};
 
     auto& active = trajectory.active();
     active[0].set_zero();
@@ -759,19 +826,14 @@ TEST(ReplayCorpusTest, SocNonlinearObstaclePathAttemptsAndAcceptsCorrection)
     active[0].x(1) = 0.0;
     active[0].s(0) = 2.25;
     active[0].lam(0) = 1.0;
-    active[0].dx(0) = -1.0;
-    active[0].dx(1) = 0.0;
-    active[0].du.setZero();
-    active[0].ds(0) = 0.0;
-    active[0].dlam(0) = 0.0;
-    active[0].dsoft_s.setZero();
-    Model::compute_dynamics(active[0], config.integrator, 0.0);
-    Model::compute_constraints(active[0]);
-    Model::compute_true_constraints(active[0]);
-    Model::compute_cost_gn(active[0]);
+    dir[0].set_zero();
+    dir[0].dx(0) = -1.0;
+    dir[0].dx(1) = 0.0;
+    detail::evaluate_model_stage_raw<Model>(
+        active[0], problem[0], config, 0.0, active_lin[0], true);
 
-    const LineSearchResult result
-        = line_search.search(trajectory, linear_solver, dt_traj, 0.1, 1e-6, config);
+    const LineSearchResult result = line_search.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
 
     EXPECT_TRUE(result.soc_attempted);
     EXPECT_TRUE(result.soc_accepted);

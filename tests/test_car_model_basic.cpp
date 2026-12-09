@@ -70,19 +70,21 @@ TEST(CarModelBasicTest, CarModelIntegratorEuler)
 TEST(CarModelBasicTest, CostDerivatives)
 {
     // Check if gradients are non-zero where expected
-    KnotPoint<double, 4, 2, 5, 13> kp;
-    kp.set_zero();
+    StageIterate<double, 4, 2, 5> iter;
+    StageProblemData<double, 5, 13> prob;
+    StageLinearization<double, 4, 2, 5> lin;
 
-    kp.x(0) = 5.0; // x
-    kp.p(1) = 10.0; // x_ref
-    kp.p(8) = 1.0; // w_pos
+    iter.x(0) = 5.0; // x
+    prob.p(1) = 10.0; // x_ref
+    prob.p(8) = 1.0; // w_pos
 
     // Cost = w_pos * (x - x_ref)^2 = 1.0 * (5 - 10)^2 = 25.0
     // Grad x = 2 * w_pos * (x - x_ref) = 2 * 1 * (-5) = -10
 
-    CarModel::compute_cost_exact(kp); // Computes Cost, q, r, Q, R, H
+    CarModel::eval_stage_values<double>(iter, prob);
+    CarModel::eval_stage_linearization<double, 1>(iter, prob, lin);
 
-    EXPECT_DOUBLE_EQ(kp.cost, 25.0);
-    EXPECT_DOUBLE_EQ(kp.q(0), -10.0);
-    EXPECT_DOUBLE_EQ(kp.q(1), 0.0); // y error is 0 (0-0)
+    EXPECT_DOUBLE_EQ(iter.cost, 25.0);
+    EXPECT_DOUBLE_EQ(lin.q(0), -10.0);
+    EXPECT_DOUBLE_EQ(lin.q(1), 0.0); // y error is 0 (0-0)
 }

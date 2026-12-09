@@ -1,84 +1,13 @@
 #include "../examples/01_car_tutorial/generated/car_model.h"
+#include "bugfix_common.h"
 #include "minisolver/algorithms/line_search.h"
 #include "minisolver/algorithms/riccati_solver.h"
 #include "minisolver/solver/solver.h"
-#include "solver_internal_access.h"
 #include <cmath>
 #include <gtest/gtest.h>
 #include <limits>
 
 using namespace minisolver;
-
-// =============================================================================
-// Minimal test model: 1 state, 1 control, 1 constraint
-// Simple enough to isolate specific algorithmic behaviors.
-// =============================================================================
-struct BugTestModel {
-    static const int NX = 1;
-    static const int NU = 1;
-    static const int NC = 1;
-    static const int NP = 0;
-
-    static constexpr std::array<const char*, NX> state_names = { "x" };
-    static constexpr std::array<const char*, NU> control_names = { "u" };
-    static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = { 0.0 }; // Hard constraint
-    static constexpr std::array<int, NC> constraint_types = { 0 };
-
-    template <typename T>
-    static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
-        const MSVec<T, NP>& /*p*/, double dt, IntegratorType /*type*/)
-    {
-        MSVec<T, NX> xn;
-        xn(0) = x(0) + u(0) * dt;
-        return xn;
-    }
-
-    template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
-    {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-    }
-
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        // u <= 1 → u - 1 <= 0
-        kp.g_val(0) = kp.u(0) - 1.0;
-        kp.C(0, 0) = 0.0;
-        kp.D(0, 0) = 1.0;
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.cost = kp.x(0) * kp.x(0) + 0.01 * kp.u(0) * kp.u(0);
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.r(0) = 0.02 * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 0.02;
-        kp.H(0, 0) = 0.0;
-    }
-
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
-
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
-
-    template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
-    {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
-    }
-};
 
 struct MehrotraTwoConstraintModel {
     static const int NX = 1;
@@ -94,148 +23,56 @@ struct MehrotraTwoConstraintModel {
 
     template <typename T>
     static MSVec<T, NX> integrate(
-        const MSVec<T, NX>& x, const MSVec<T, NU>&, const MSVec<T, NP>&, T)
+        const MSVec<T, NX>& x, const MSVec<T, NU>&, const MSVec<T, NP>&, double, IntegratorType)
     {
         return x;
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>&)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        iter.g_unscaled.setZero();
+        iter.g_true.setZero();
+        iter.g_val.setZero();
+        iter.cost_unscaled = T(0);
+        iter.cost = T(0);
     }
 
     template <typename T>
-    static T compute_cost(const MSVec<T, NX>&, const MSVec<T, NU>&, const MSVec<T, NP>&)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        return T(0);
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.cost = T(0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setZero();
-        kp.R.setZero();
-        kp.H.setZero();
-    }
-
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
+        eval_stage_values(iter, prob);
     }
 
     template <typename T>
-    static MSVec<T, NC> compute_constraints(
-        const MSVec<T, NX>&, const MSVec<T, NU>&, const MSVec<T, NP>&)
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, IntegratorType, double,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        MSVec<T, NC> g;
-        g.setZero();
-        return g;
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>&,
+        const StageProblemData<T, NC, NP>&, StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.g_val.setZero();
-        kp.C.setZero();
-        kp.D.setZero();
+        lin.C.setZero();
+        lin.D.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
     }
 
-    template <typename T> static void compute_derivatives(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.A.setZero();
-        kp.B.setZero();
-        kp.Q.setZero();
-        kp.R.setZero();
-        kp.H.setZero();
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.C.setZero();
-        kp.D.setZero();
-    }
-};
-
-// =============================================================================
-// L1 Soft Constraint Model for testing L1-specific bugs
-// =============================================================================
-struct L1TestModel {
-    static const int NX = 1;
-    static const int NU = 1;
-    static const int NC = 1;
-    static const int NP = 0;
-
-    static constexpr std::array<const char*, NX> state_names = { "x" };
-    static constexpr std::array<const char*, NU> control_names = { "u" };
-    static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr double soft_weight = 100.0;
-    static constexpr std::array<bool, NC> constraint_has_l1 = { true };
-    static constexpr std::array<bool, NC> constraint_has_l2 = { false };
-    static constexpr bool any_l1_constraints = true;
-    static constexpr bool any_l2_constraints = false;
-
-    template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.l1_weight(0) = T(soft_weight);
-        kp.l2_weight(0) = T(0);
-    }
-
-    template <typename T>
-    static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
-        const MSVec<T, NP>& /*p*/, double dt, IntegratorType /*type*/)
-    {
-        MSVec<T, NX> xn;
-        xn(0) = x(0) + u(0) * dt;
-        return xn;
-    }
-
-    template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
-    {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-    }
-
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        // x <= 5 → x - 5 <= 0
-        kp.g_val(0) = kp.x(0) - 5.0;
-        kp.C(0, 0) = 1.0;
-        kp.D(0, 0) = 0.0;
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        T diff = kp.x(0) - 10.0; // Target x=10
-        kp.cost = diff * diff + 0.01 * kp.u(0) * kp.u(0);
-        kp.q(0) = 2.0 * diff;
-        kp.r(0) = 0.02 * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 0.02;
-        kp.H(0, 0) = 0.0;
-    }
-
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
-
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
-
-    template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
-    {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -255,10 +92,10 @@ struct TinyWeightL1ResetModel {
     static constexpr bool any_l2_constraints = false;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(soft_weight);
-        kp.l2_weight(0) = T(0);
+        prob.l1_weight(0) = T(soft_weight);
+        prob.l2_weight(0) = T(0);
     }
 
     template <typename T>
@@ -271,47 +108,50 @@ struct TinyWeightL1ResetModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-    }
-
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.g_val(0) = kp.x(0);
-        kp.C(0, 0) = 1.0;
-        kp.D(0, 0) = 0.0;
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.cost = kp.x(0) * kp.x(0) + kp.u(0) * kp.u(0);
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.r(0) = 2.0 * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2.0;
-        kp.H(0, 0) = 0.0;
-    }
-
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
-
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
+        iter.g_unscaled(0) = iter.x(0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.cost_unscaled = iter.x(0) * iter.x(0) + iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        eval_stage_values(iter, prob);
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = 1.0;
+        lin.B(0, 0) = dt;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.C(0, 0) = 1.0;
+        lin.D(0, 0) = 0.0;
+        lin.q(0) = 2.0 * iter.x(0);
+        lin.r(0) = 2.0 * iter.u(0);
+        lin.Q(0, 0) = 2.0;
+        lin.R(0, 0) = 2.0;
+        lin.H(0, 0) = 0.0;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -417,32 +257,26 @@ TEST(BugfixTest, DsoftSComputedForL1)
 
 // =============================================================================
 // Bug 3 Test: Verify soft_dual field is removed (compile-time check)
-// This test verifies that KnotState does NOT have soft_dual member.
+// This test verifies that StageIterate does NOT have soft_dual member.
 // If the field were still present, this would still compile — so the real
 // verification is that the entire test suite compiles without soft_dual.
 // =============================================================================
 TEST(BugfixTest, DeadFieldsRemoved)
 {
-    // Compile-time verification: KnotState should not have soft_dual or dsoft_dual.
-    // We verify the struct size is smaller than it would be with those fields.
-    using Knot = KnotPoint<double, 1, 1, 1, 0>;
-    using State = Knot::StateType;
+    // Compile-time verification: StageIterate and StageDirection should not have
+    // soft_dual or dsoft_dual, and StageIterate carries no matrices or search directions.
+    using Iter = StageIterate<double, 1, 1, 1>;
+    using Dir = StageDirection<double, 1, 1, 1>;
 
-    // Count expected fields in KnotState:
-    // x(1), u(1), p(0), s(1), lam(1), soft_s(1), cost(1), g_val(1), f_resid(1),
-    // q(1), r(1), q_bar(1), r_bar(1), dx(1), du(1), ds(1), dlam(1), dsoft_s(1), d(1)
-    // = 19 doubles (for NX=NU=NC=1, NP=0)
-    // If soft_dual and dsoft_dual were present, it would be 21 doubles.
-
-    // With Eigen alignment, exact sizeof comparison is unreliable.
-    // Instead, just verify the types compile and the solver works.
-    State s;
+    Iter s;
+    s.set_zero();
+    Dir d;
+    d.set_zero();
     s.x(0) = 1.0;
     s.soft_s(0) = 1.0;
-    s.dsoft_s(0) = 0.0;
-    // s.soft_dual would fail to compile if it existed and we removed it.
-    // s.dsoft_dual would fail to compile if it existed and we removed it.
+    d.dsoft_s(0) = 0.0;
     EXPECT_EQ(s.x(0), 1.0);
+    EXPECT_EQ(d.dsoft_s(0), 0.0);
 }
 
 // =============================================================================
@@ -453,109 +287,114 @@ TEST(BugfixTest, DeadFieldsRemoved)
 // =============================================================================
 TEST(BugfixTest, SaturationStrategyHandlesIndefiniteRbar)
 {
-    using Knot = KnotPoint<double, 1, 1, 1, 0>;
-    using TrajArray = std::array<Knot, 3>; // N=2
-
-    TrajArray traj;
-    const int N = 2;
+    constexpr int N = 2;
+    RiccatiSolver<BugTestModel, N> solver;
+    RiccatiSolver<BugTestModel, N>::IterArray traj {};
+    RiccatiSolver<BugTestModel, N>::ProbArray prob {};
+    RiccatiSolver<BugTestModel, N>::LinArray lin {};
+    RiccatiSolver<BugTestModel, N>::DirArray dir {};
 
     for (int k = 0; k <= N; ++k) {
         traj[k].set_zero();
-        traj[k].Q.setIdentity();
+        prob[k].set_zero();
+        lin[k].set_zero();
+        dir[k].set_zero();
+        lin[k].Q.setIdentity();
         // Strongly indefinite: barrier contribution alone cannot make R_bar SPD.
-        traj[k].R(0, 0) = -1000.0;
-        traj[k].A.setIdentity();
-        traj[k].B(0, 0) = 1.0;
-        traj[k].D(0, 0) = 1.0; // Active control coupling so r_bar != 0.
+        lin[k].R(0, 0) = -1000.0;
+        lin[k].A.setIdentity();
+        lin[k].B(0, 0) = 1.0;
+        lin[k].D(0, 0) = 1.0; // Active control coupling so r_bar != 0.
         traj[k].s(0) = 1.0;
         traj[k].lam(0) = 1.0;
     }
-    traj[N].q(0) = 1.0;
+    lin[N].q(0) = 1.0;
 
     SolverConfig config;
     config.reg_min = 1e-9;
     config.min_barrier_slack = 1e-9;
 
-    RiccatiSolver<TrajArray, BugTestModel> solver;
-    bool success
-        = solver.solve(traj, N, /*mu=*/0.01, /*reg=*/1e-2, InertiaStrategy::SATURATION, config);
+    bool success = solver.solve(
+        traj, prob, lin, dir, N, /*mu=*/0.01, /*reg=*/1e-2, InertiaStrategy::SATURATION, config);
 
     EXPECT_TRUE(success) << "SATURATION must fall back via diagonal saturation";
 
-    // After the fix R_bar(0,0) is clamped to max(reg, reg_min)=1e-2, so
-    // d = -r_bar/R_bar_clamped is on the order of -100. On master the LLT
-    // factorization fails silently (info()==NumericalIssue), Eigen leaves the
-    // un-decomposed value -999 in m_matrix, and solve_llt_inplace divides by
-    // -999 twice yielding a numerically tiny d ~ 1e-6 — finite but wrong.
     for (int k = 0; k < N; ++k) {
-        EXPECT_TRUE(std::isfinite(traj[k].d(0)))
-            << "d(0) is not finite at k=" << k << " (was " << traj[k].d(0) << ")";
-        EXPECT_TRUE(std::isfinite(traj[k].K(0, 0))) << "K(0,0) is not finite at k=" << k;
-        EXPECT_LT(std::abs(traj[k].d(0)), 1e6)
-            << "d(0) too large at k=" << k << " (was " << traj[k].d(0) << ")";
-        // Correctness lower bound: with R_bar_clamped ~ 1e-2 and r_bar ~ 1,
-        // |d| should be on the order of 10-1000. Master will produce |d| ~ 1e-6.
-        EXPECT_GT(std::abs(traj[k].d(0)), 1.0)
+        const auto& ric = solver.workspace.stages[k];
+        EXPECT_TRUE(std::isfinite(ric.d(0)))
+            << "d(0) is not finite at k=" << k << " (was " << ric.d(0) << ")";
+        EXPECT_TRUE(std::isfinite(ric.K(0, 0))) << "K(0,0) is not finite at k=" << k;
+        EXPECT_LT(std::abs(ric.d(0)), 1e6)
+            << "d(0) too large at k=" << k << " (was " << ric.d(0) << ")";
+        EXPECT_GT(std::abs(ric.d(0)), 1.0)
             << "d(0) magnitude too small — SATURATION fallback not active at k=" << k << " (was "
-            << traj[k].d(0) << ")";
+            << ric.d(0) << ")";
     }
 }
 
 // =============================================================================
-// Bug: The Riccati forward sweep updates traj[k].du for k=0..N-1 only.
-// traj[N].du carries over from the previous iteration / setZero(), then
+// Bug: The Riccati forward sweep updates dir[k].du for k=0..N-1 only.
+// dir[N].du carries over from the previous iteration / setZero(), then
 // recover_dual_search_directions for k=N reads it inside
 // constraint_step = C·dx + D·du. For terminal D != 0, dlam[N] / ds[N] are
 // corrupted by stale du[N].
 // =============================================================================
 TEST(BugfixTest, TerminalDualRecoveryNotPollutedByStaleDu)
 {
-    using Knot = KnotPoint<double, 1, 1, 1, 0>;
-    using TrajArray = std::array<Knot, 3>; // N=2
+    constexpr int N = 2;
+    using SolverType = RiccatiSolver<BugTestModel, N>;
 
-    auto setup = [](TrajArray& traj, int N) {
+    auto setup = [](SolverType::IterArray& traj, SolverType::ProbArray& prob,
+                     SolverType::LinArray& lin, SolverType::DirArray& dir) {
         for (int k = 0; k <= N; ++k) {
             traj[k].set_zero();
-            traj[k].Q.setIdentity();
-            traj[k].R.setIdentity();
-            traj[k].A.setIdentity();
-            traj[k].B(0, 0) = 1.0;
+            prob[k].set_zero();
+            lin[k].set_zero();
+            dir[k].set_zero();
+            lin[k].Q.setIdentity();
+            lin[k].R.setIdentity();
+            lin[k].A.setIdentity();
+            lin[k].B(0, 0) = 1.0;
             traj[k].s(0) = 1.0;
             traj[k].lam(0) = 1.0;
             traj[k].g_val(0) = 0.0;
             // Terminal D != 0 is what exposes the bug.
-            traj[k].D(0, 0) = 1.0;
+            lin[k].D(0, 0) = 1.0;
         }
-        traj[N].q(0) = 1.0;
+        lin[N].q(0) = 1.0;
     };
 
     SolverConfig config;
     config.reg_min = 1e-9;
     config.min_barrier_slack = 1e-9;
 
-    // Run A: clean traj[N].du = 0
-    TrajArray traj_a;
-    setup(traj_a, 2);
-    RiccatiSolver<TrajArray, BugTestModel> solver_a;
-    bool ok_a = solver_a.solve(
-        traj_a, 2, /*mu=*/0.01, /*reg=*/1e-9, InertiaStrategy::REGULARIZATION, config);
+    // Run A: clean dir[N].du = 0
+    SolverType::IterArray traj_a;
+    SolverType::ProbArray prob_a;
+    SolverType::LinArray lin_a;
+    SolverType::DirArray dir_a;
+    setup(traj_a, prob_a, lin_a, dir_a);
+    SolverType solver_a;
+    bool ok_a = solver_a.solve(traj_a, prob_a, lin_a, dir_a, N, /*mu=*/0.01, /*reg=*/1e-9,
+        InertiaStrategy::REGULARIZATION, config);
     ASSERT_TRUE(ok_a);
-    const double dlam_clean = traj_a[2].dlam(0);
-    const double ds_clean = traj_a[2].ds(0);
+    const double dlam_clean = dir_a[2].dlam(0);
+    const double ds_clean = dir_a[2].ds(0);
 
-    // Run B: pre-poison traj[N].du with garbage before solve.
-    TrajArray traj_b;
-    setup(traj_b, 2);
-    traj_b[2].du(0) = 1.0e10; // Stale value the bug propagates into dlam[N].
-    RiccatiSolver<TrajArray, BugTestModel> solver_b;
-    bool ok_b = solver_b.solve(
-        traj_b, 2, /*mu=*/0.01, /*reg=*/1e-9, InertiaStrategy::REGULARIZATION, config);
+    // Run B: pre-poison dir[N].du with garbage before solve.
+    SolverType::IterArray traj_b;
+    SolverType::ProbArray prob_b;
+    SolverType::LinArray lin_b;
+    SolverType::DirArray dir_b;
+    setup(traj_b, prob_b, lin_b, dir_b);
+    dir_b[2].du(0) = 1.0e10; // Stale value the bug propagates into dlam[N].
+    SolverType solver_b;
+    bool ok_b = solver_b.solve(traj_b, prob_b, lin_b, dir_b, N, /*mu=*/0.01, /*reg=*/1e-9,
+        InertiaStrategy::REGULARIZATION, config);
     ASSERT_TRUE(ok_b);
-    const double dlam_poisoned = traj_b[2].dlam(0);
-    const double ds_poisoned = traj_b[2].ds(0);
+    const double dlam_poisoned = dir_b[2].dlam(0);
+    const double ds_poisoned = dir_b[2].ds(0);
 
-    // After fix: terminal dual recovery must be invariant to the pre-existing du[N].
-    // Before fix: dlam_poisoned drifts by ~1e10·D(0,0) from dlam_clean.
     EXPECT_NEAR(dlam_clean, dlam_poisoned, 1e-6)
         << "Terminal dlam[N] depends on stale du[N]; clean=" << dlam_clean
         << " poisoned=" << dlam_poisoned;
@@ -574,41 +413,41 @@ TEST(BugfixTest, TerminalDualRecoveryNotPollutedByStaleDu)
 
 namespace {
 // Minimal linear solver that just produces a small descent direction.
-class BarrierHookMockSolver
-    : public LinearSolver<Trajectory<KnotPoint<double, 4, 2, 5, 13>, 10>::TrajArray> {
+class BarrierHookMockSolver : public LinearSolver<4, 2, 5, 13, 10> {
 public:
-    using TrajArray = Trajectory<KnotPoint<double, 4, 2, 5, 13>, 10>::TrajArray;
+    using Base = LinearSolver<4, 2, 5, 13, 10>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
 
-    LinearSolveResult solve(TrajArray& traj, int N, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+    LinearSolveResult solve(const IterArray& traj, const ProbArray&, const LinArray&,
+        DirArray& dir_out, int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
+        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
     {
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx = -0.1 * traj[k].x;
-            traj[k].du.setZero();
-            traj[k].ds.setZero();
-            traj[k].dlam.setZero();
-            traj[k].dsoft_s.setZero();
+            dir_out[k].set_zero();
+            dir_out[k].dx = -0.1 * traj[k].x;
         }
         return true;
     }
 };
 
-class FilterBarrierHookMockSolver
-    : public LinearSolver<Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1>::TrajArray> {
+class FilterBarrierHookMockSolver : public LinearSolver<1, 1, 1, 0, 1> {
 public:
-    using TrajArray = Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1>::TrajArray;
+    using Base = LinearSolver<1, 1, 1, 0, 1>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
 
-    LinearSolveResult solve(TrajArray& traj, int N, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+    LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
+        int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
+        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
     {
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx.setZero();
-            traj[k].du.setZero();
-            traj[k].ds(0) = -0.5;
-            traj[k].dlam.setZero();
-            traj[k].dsoft_s.setZero();
+            dir_out[k].set_zero();
+            dir_out[k].ds(0) = -0.5;
         }
         return true;
     }
@@ -617,8 +456,6 @@ public:
 
 TEST(BugfixTest, FilterLineSearchClearsFilterOnBarrierUpdate)
 {
-    // Seed the filter with at least one accepted-step entry, then trigger the
-    // barrier-update hook and verify the filter was cleared.
     SolverConfig config;
     config.line_search_type = LineSearchType::FILTER;
 
@@ -627,36 +464,33 @@ TEST(BugfixTest, FilterLineSearchClearsFilterOnBarrierUpdate)
     FilterLineSearch<Model, 1> ls;
     FilterBarrierHookMockSolver linear_solver;
 
-    Trajectory<KnotPoint<double, 1, 1, 1, 0>, 1> trajectory(N);
-    std::array<double, 1> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 1, 1, 1>, 1> trajectory(N);
+    ProblemData<double, 1, 0, 1> problem(0.1);
+    FilterBarrierHookMockSolver::LinArray active_lin {};
+    FilterBarrierHookMockSolver::DirArray dir {};
+    FilterBarrierHookMockSolver::DirArray dir_soc {};
 
     for (int k = 0; k <= N; ++k) {
         trajectory.active()[k].set_zero();
         trajectory.active()[k].s(0) = 2.0;
-        Model::compute_dynamics(trajectory.active()[k], config.integrator, 0.0);
-        Model::compute_constraints(trajectory.active()[k]);
-        Model::compute_cost_gn(trajectory.active()[k]);
+        detail::evaluate_model_stage_raw<Model>(
+            trajectory.active()[k], problem[k], config, 0.0, active_lin[k], k == N);
     }
 
-    linear_solver.solve(trajectory.active(), N, 0.1, 1e-6, InertiaStrategy::REGULARIZATION, config);
-    const LineSearchResult result = ls.search(trajectory, linear_solver, dts, 0.1, 1e-6, config);
+    linear_solver.solve(trajectory.active(), problem.stages, active_lin, dir, N, 0.1, 1e-6,
+        InertiaStrategy::REGULARIZATION, config);
+    const LineSearchResult result = ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
     const double alpha = result.alpha;
     ASSERT_GT(alpha, 0.0);
     ASSERT_EQ(ls.filter_size(), 1u) << "expected one filter entry after accepted step";
 
-    // After fix: on_barrier_update must clear the filter.
-    // Before fix: base class default no-op leaves the entry behind, so the
-    // next search() under a smaller μ would compare against stale φ values.
     ls.on_barrier_update();
     EXPECT_EQ(ls.filter_size(), 0u) << "FilterLineSearch did not clear filter on barrier update";
 }
 
 TEST(BugfixTest, MeritLineSearchResetsNuOnBarrierUpdate)
 {
-    // Ratchet merit_nu up by running a search() with large dual magnitudes,
-    // then trigger the barrier-update hook and verify merit_nu returns to the
-    // baseline so that the next search() under a smaller μ re-derives it.
     SolverConfig config;
     config.line_search_type = LineSearchType::MERIT;
 
@@ -665,22 +499,28 @@ TEST(BugfixTest, MeritLineSearchResetsNuOnBarrierUpdate)
     MeritLineSearch<Model, N> ls;
     BarrierHookMockSolver linear_solver;
 
-    Trajectory<KnotPoint<double, 4, 2, 5, 13>, N> trajectory(N);
-    std::array<double, N> dts;
-    dts.fill(0.1);
+    Trajectory<StageIterate<double, 4, 2, 5>, N> trajectory(N);
+    ProblemData<double, 5, 13, N> problem(0.1);
+    BarrierHookMockSolver::LinArray active_lin {};
+    BarrierHookMockSolver::DirArray dir {};
+    BarrierHookMockSolver::DirArray dir_soc {};
 
     for (int k = 0; k <= N; ++k) {
-        auto& kp = trajectory.active()[k];
-        kp.set_zero();
-        kp.x.fill(10.0);
-        kp.cost = 1000.0;
+        auto& iter = trajectory.active()[k];
+        iter.set_zero();
+        active_lin[k].set_zero();
+        iter.x.fill(10.0);
+        iter.cost = 1000.0;
+        iter.cost_unscaled = 1000.0;
         // Large dual magnitude ratchets merit_nu via max_dual * 1.1 + 1.
-        kp.lam.fill(5000.0);
-        kp.s.fill(1.0);
+        iter.lam.fill(5000.0);
+        iter.s.fill(1.0);
     }
 
-    linear_solver.solve(trajectory.active(), N, 0.1, 1e-6, InertiaStrategy::REGULARIZATION, config);
-    (void)ls.search(trajectory, linear_solver, dts, 0.1, 1e-6, config);
+    linear_solver.solve(trajectory.active(), problem.stages, active_lin, dir, N, 0.1, 1e-6,
+        InertiaStrategy::REGULARIZATION, config);
+    (void)ls.search(
+        trajectory, problem, active_lin, dir, linear_solver, dir_soc, 0.1, 1e-6, config);
 
     const double merit_nu_after_ratchet = ls.get_merit_nu();
     ASSERT_GT(merit_nu_after_ratchet, 5000.0)
@@ -838,35 +678,38 @@ struct IntegratorTaggedFusedModel : public BugTestModel {
     inline static int fused_calls = 0;
 
     template <typename T>
-    static void compute_fused_riccati_step(
-        const MSMat<T, NX, NX>& Vxx, const MSVec<T, NX>& Vx, KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void compute_fused_riccati_step(const MSMat<T, NX, NX>& Vxx, const MSVec<T, NX>& Vx,
+        const StageLinearization<T, NX, NU, NC>& lin, StageRiccatiWorkspace<T, NX, NU, NC>& ric)
     {
         ++fused_calls;
 
-        // Same 1D Riccati contribution as the generic path. The counter is
-        // the observable used by the test; keeping the math valid lets the
-        // solver finish normally when the fused path is intentionally enabled.
-        kp.q_bar(0) += kp.A(0, 0) * Vx(0);
-        kp.r_bar(0) += kp.B(0, 0) * Vx(0);
-        kp.Q_bar(0, 0) += kp.A(0, 0) * Vxx(0, 0) * kp.A(0, 0);
-        kp.R_bar(0, 0) += kp.B(0, 0) * Vxx(0, 0) * kp.B(0, 0);
-        kp.H_bar(0, 0) += kp.B(0, 0) * Vxx(0, 0) * kp.A(0, 0);
+        ric.q_bar(0) += lin.A(0, 0) * Vx(0);
+        ric.r_bar(0) += lin.B(0, 0) * Vx(0);
+        ric.Q_bar(0, 0) += lin.A(0, 0) * Vxx(0, 0) * lin.A(0, 0);
+        ric.R_bar(0, 0) += lin.B(0, 0) * Vxx(0, 0) * lin.B(0, 0);
+        ric.H_bar(0, 0) += lin.B(0, 0) * Vxx(0, 0) * lin.A(0, 0);
     }
 };
 
 template <typename Model>
 static void initialize_riccati_smoke_traj(
-    std::array<KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP>, 2>& traj)
+    std::array<StageIterate<double, Model::NX, Model::NU, Model::NC>, 2>& traj,
+    std::array<StageProblemData<double, Model::NC, Model::NP>, 2>& prob,
+    std::array<StageLinearization<double, Model::NX, Model::NU, Model::NC>, 2>& lin,
+    std::array<StageDirection<double, Model::NX, Model::NU, Model::NC>, 2>& dir)
 {
-    for (auto& kp : traj) {
-        kp.set_zero();
-        kp.Q.setIdentity();
-        kp.R.setIdentity();
-        kp.A.setIdentity();
-        kp.B(0, 0) = 1.0;
+    for (std::size_t k = 0; k < 2; ++k) {
+        traj[k].set_zero();
+        prob[k].set_zero();
+        lin[k].set_zero();
+        dir[k].set_zero();
+        lin[k].Q.setIdentity();
+        lin[k].R.setIdentity();
+        lin[k].A.setIdentity();
+        lin[k].B(0, 0) = 1.0;
         if constexpr (Model::NC > 0) {
-            kp.s(0) = 1.0;
-            kp.lam(0) = 1.0;
+            traj[k].s(0) = 1.0;
+            traj[k].lam(0) = 1.0;
         }
     }
 }
@@ -901,14 +744,14 @@ TEST(BugfixTest, MehrotraMuAffIncludesL1SoftPair)
     using Access = minisolver::test::SolverInternalAccess<L1TestModel, 1>;
 
     Solver::TrajArray base;
-    Solver::TrajArray affine;
+    Solver::DirArray affine;
     base[0].set_zero();
     affine[0].set_zero();
 
     base[0].s(0) = 2.0;
     base[0].lam(0) = 3.0;
     base[0].soft_s(0) = 5.0;
-    L1TestModel::update_soft_constraint_weights(base[0]);
+    L1TestModel::update_soft_constraint_weights(Access::get_problem(solver)[0]);
 
     constexpr double w = L1TestModel::soft_weight;
     const double expected_mu_aff = (2.0 * 3.0 + 5.0 * (w - 3.0)) / 2.0;
@@ -930,7 +773,7 @@ TEST(BugfixTest, MehrotraAffineMuUsesSeparatePrimalAndDualStepLengths)
     using Access = minisolver::test::SolverInternalAccess<MehrotraTwoConstraintModel, 1>;
 
     Solver::TrajArray base;
-    Solver::TrajArray affine;
+    Solver::DirArray affine;
     for (int k = 0; k <= N; ++k) {
         base[k].set_zero();
         affine[k].set_zero();
@@ -946,8 +789,8 @@ TEST(BugfixTest, MehrotraAffineMuUsesSeparatePrimalAndDualStepLengths)
     affine[0].ds(1) = 0.0;
     affine[0].dlam(1) = -1.25; // dual affine step is limited to alpha_d = 0.8
 
-    const double alpha_primal = Access::compute_fraction_to_boundary_primal(solver, affine);
-    const double alpha_dual = Access::compute_fraction_to_boundary_dual(solver, affine);
+    const double alpha_primal = Access::compute_fraction_to_boundary_primal(solver, base, affine);
+    const double alpha_dual = Access::compute_fraction_to_boundary_dual(solver, base, affine);
     const double mu_aff
         = Access::compute_affine_barrier_mu(solver, base, affine, alpha_primal, alpha_dual);
 
@@ -1027,21 +870,22 @@ TEST(BugfixTest, SolverWarnsOnFusedKernelIntegratorMismatch)
 TEST(BugfixTest, RiccatiSkipsFusedKernelOnIntegratorMismatch)
 {
     using Model = IntegratorTaggedFusedModel;
-    using Knot = KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP>;
-
-    std::array<Knot, 2> traj;
-    initialize_riccati_smoke_traj<Model>(traj);
+    std::array<StageIterate<double, Model::NX, Model::NU, Model::NC>, 2> traj;
+    std::array<StageProblemData<double, Model::NC, Model::NP>, 2> prob;
+    std::array<StageLinearization<double, Model::NX, Model::NU, Model::NC>, 2> lin;
+    std::array<StageDirection<double, Model::NX, Model::NU, Model::NC>, 2> dir;
+    initialize_riccati_smoke_traj<Model>(traj, prob, lin, dir);
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
     config.integrator = IntegratorType::EULER_IMPLICIT; // != generated RUNGE_KUTTA_4
     config.enable_defect_correction = false;
 
-    RiccatiWorkspace<Knot> ws;
+    RiccatiWorkspace<Model::NX, Model::NU, Model::NC, 1> ws;
     Model::fused_calls = 0;
 
-    const bool ok = cpu_serial_solve<decltype(traj), Model>(
-        traj, 1, config.mu_init, config.reg_init, config.inertia_strategy, config, ws);
+    const bool ok = cpu_serial_solve<Model, 1>(traj, prob, lin, dir, 1, config.mu_init,
+        config.reg_init, config.inertia_strategy, config, ws);
 
     EXPECT_TRUE(ok);
     EXPECT_EQ(Model::fused_calls, 0)
@@ -1051,21 +895,22 @@ TEST(BugfixTest, RiccatiSkipsFusedKernelOnIntegratorMismatch)
 TEST(BugfixTest, RiccatiUsesFusedKernelWhenIntegratorMatches)
 {
     using Model = IntegratorTaggedFusedModel;
-    using Knot = KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP>;
-
-    std::array<Knot, 2> traj;
-    initialize_riccati_smoke_traj<Model>(traj);
+    std::array<StageIterate<double, Model::NX, Model::NU, Model::NC>, 2> traj;
+    std::array<StageProblemData<double, Model::NC, Model::NP>, 2> prob;
+    std::array<StageLinearization<double, Model::NX, Model::NU, Model::NC>, 2> lin;
+    std::array<StageDirection<double, Model::NX, Model::NU, Model::NC>, 2> dir;
+    initialize_riccati_smoke_traj<Model>(traj, prob, lin, dir);
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
     config.integrator = IntegratorType::RUNGE_KUTTA_4; // matches generated_integrator
     config.enable_defect_correction = false;
 
-    RiccatiWorkspace<Knot> ws;
+    RiccatiWorkspace<Model::NX, Model::NU, Model::NC, 1> ws;
     Model::fused_calls = 0;
 
-    const bool ok = cpu_serial_solve<decltype(traj), Model>(
-        traj, 1, config.mu_init, config.reg_init, config.inertia_strategy, config, ws);
+    const bool ok = cpu_serial_solve<Model, 1>(traj, prob, lin, dir, 1, config.mu_init,
+        config.reg_init, config.inertia_strategy, config, ws);
 
     EXPECT_TRUE(ok);
     EXPECT_EQ(Model::fused_calls, 1);
@@ -1394,42 +1239,45 @@ struct NanJacobianModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = std::numeric_limits<T>::quiet_NaN(); // Inject NaN
-        kp.B(0, 0) = dt;
-    }
-
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& /*kp*/) { }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.cost = kp.x(0) * kp.x(0) + kp.u(0) * kp.u(0);
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.r(0) = 2.0 * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2.0;
-        kp.H.setZero();
-    }
-
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
-
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
+        iter.cost_unscaled = iter.x(0) * iter.x(0) + iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        eval_stage_values(iter, prob);
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = std::numeric_limits<T>::quiet_NaN(); // Inject NaN
+        lin.B(0, 0) = dt;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = 2.0 * iter.x(0);
+        lin.r(0) = 2.0 * iter.u(0);
+        lin.Q(0, 0) = 2.0;
+        lin.R(0, 0) = 2.0;
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 
@@ -1455,51 +1303,51 @@ struct NanDynamicsResidualModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid(0) = std::numeric_limits<T>::quiet_NaN();
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-    }
-
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& /*kp*/) { }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        kp.cost = kp.x(0) * kp.x(0) + kp.u(0) * kp.u(0);
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.r(0) = 2.0 * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2.0;
-        kp.H.setZero();
-    }
-
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
-    }
-
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_gn(kp);
+        iter.cost_unscaled = iter.x(0) * iter.x(0) + iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        eval_stage_values(iter, prob);
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = 1.0;
+        lin.B(0, 0) = dt;
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = 2.0 * iter.x(0);
+        lin.r(0) = 2.0 * iter.u(0);
+        lin.Q(0, 0) = 2.0;
+        lin.R(0, 0) = 2.0;
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode = 0>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& prob, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        eval_stage_linearization<T, Mode>(iter, prob, lin);
     }
 };
 } // namespace
 
 TEST(BugfixTest, HasNansDetectsJacobianNaN)
 {
-    // RED test for gap #6: has_nans() must detect NaN in A/B matrices.
-    // Before fix: has_nans only checks dx, du, ds, dlam, cost — misses A/B.
-    // After fix: has_nans also checks the dynamics Jacobians with MatOps::has_nan().
     constexpr int N = 5;
     using Solver = MiniSolver<NanJacobianModel, N>;
     using Access = minisolver::test::SolverInternalAccess<NanJacobianModel, N>;
@@ -1513,7 +1361,8 @@ TEST(BugfixTest, HasNansDetectsJacobianNaN)
 
     // Inject NaN directly into A
     auto& traj = Access::get_trajectory(solver);
-    traj[0].A(0, 0) = std::numeric_limits<double>::quiet_NaN();
+    auto& lin = Access::get_linearization(solver);
+    lin[0].A(0, 0) = std::numeric_limits<double>::quiet_NaN();
 
     // has_nans MUST detect the NaN in A(0,0)
     EXPECT_TRUE(Access::has_nans(solver, traj))
@@ -1548,7 +1397,8 @@ TEST(BugfixTest, HasNansDetectsL1SoftSlackDirectionNaN)
 
     Solver solver(N, Backend::CPU_SERIAL, config);
     auto& traj = Access::get_trajectory(solver);
-    traj[0].dsoft_s(0) = std::numeric_limits<double>::quiet_NaN();
+    auto& dir = Access::get_direction(solver);
+    dir[0].dsoft_s(0) = std::numeric_limits<double>::quiet_NaN();
 
     EXPECT_TRUE(Access::has_nans(solver, traj))
         << "has_nans() must include L1 soft slack search direction dsoft_s";
@@ -1578,7 +1428,8 @@ TEST(BugfixTest, HasNansRejectsInfDynamicsJacobian)
     SolverConfig config;
     Solver solver(N, Backend::CPU_SERIAL, config);
     auto& traj = Access::get_trajectory(solver);
-    traj[0].A(0, 0) = std::numeric_limits<double>::infinity();
+    auto& lin = Access::get_linearization(solver);
+    lin[0].A(0, 0) = std::numeric_limits<double>::infinity();
 
     EXPECT_TRUE(Access::has_nans(solver, traj))
         << "model-output validation must reject Inf in dynamics Jacobians";
@@ -1596,6 +1447,7 @@ TEST(BugfixTest, MaxViolationPropagatesNaNConstraintResidual)
     Solver solver(N, Backend::CPU_SERIAL, config);
     auto& traj = Access::get_trajectory(solver);
     traj[0].g_val(0) = std::numeric_limits<double>::quiet_NaN();
+    traj[0].g_true(0) = std::numeric_limits<double>::quiet_NaN();
     traj[0].s(0) = 0.0;
 
     const double max_violation = Access::compute_max_violation(solver, traj);
@@ -1616,8 +1468,9 @@ TEST(BugfixTest, UnscaledMaxViolationPropagatesNaNConstraintResidual)
 
     Solver solver(N, Backend::CPU_SERIAL, config);
     auto& traj = Access::get_trajectory(solver);
+    auto& prob = Access::get_problem(solver);
     traj[0].g_unscaled(0) = std::numeric_limits<double>::quiet_NaN();
-    traj[0].constraint_row_scale(0) = 1.0;
+    prob[0].constraint_row_scale(0) = 1.0;
     traj[0].s(0) = 0.0;
 
     const double max_violation = Access::compute_unscaled_max_violation(solver, traj);
@@ -1628,63 +1481,74 @@ TEST(BugfixTest, UnscaledMaxViolationPropagatesNaNConstraintResidual)
 
 TEST(BugfixTest, L1BarrierDerivativesClampSoftDualGapAtWeightBoundary)
 {
-    using Knot = KnotPoint<double, 1, 1, 1, 0>;
-    Knot kp;
-    kp.set_zero();
+    StageIterate<double, 1, 1, 1> iter;
+    StageProblemData<double, 1, 0> prob;
+    StageLinearization<double, 1, 1, 1> lin;
+    StageRiccatiWorkspace<double, 1, 1, 1> ric;
+    StageDirection<double, 1, 1, 1> dir;
+    iter.set_zero();
+    prob.set_zero();
+    lin.set_zero();
+    ric.set_zero();
+    dir.set_zero();
 
-    kp.Q.setIdentity();
-    kp.R.setIdentity();
-    kp.s(0) = 1.0;
-    kp.lam(0) = L1TestModel::soft_weight; // Exact boundary: w - lam == 0
-    kp.soft_s(0) = 1.0;
-    kp.C(0, 0) = 1.0;
-    kp.D(0, 0) = 1.0;
-    L1TestModel::update_soft_constraint_weights(kp);
+    lin.Q.setIdentity();
+    lin.R.setIdentity();
+    iter.s(0) = 1.0;
+    iter.lam(0) = L1TestModel::soft_weight; // Exact boundary: w - lam == 0
+    iter.soft_s(0) = 1.0;
+    lin.C(0, 0) = 1.0;
+    lin.D(0, 0) = 1.0;
+    L1TestModel::update_soft_constraint_weights(prob);
 
     SolverConfig config;
     config.min_barrier_slack = 1e-9;
 
-    RiccatiWorkspace<Knot> ws;
-    compute_barrier_derivatives<Knot, L1TestModel>(kp, 1e-4, config, ws);
+    compute_barrier_derivatives<L1TestModel>(iter, prob, lin, ric, 1e-4, config);
 
-    EXPECT_TRUE(MatOps::is_finite_scalar(kp.Q_bar(0, 0)));
-    EXPECT_TRUE(MatOps::is_finite_scalar(kp.R_bar(0, 0)));
-    EXPECT_TRUE(MatOps::is_finite_scalar(kp.H_bar(0, 0)));
-    EXPECT_TRUE(MatOps::is_finite_scalar(kp.q_bar(0)));
-    EXPECT_TRUE(MatOps::is_finite_scalar(kp.r_bar(0)));
+    EXPECT_TRUE(MatOps::is_finite_scalar(ric.Q_bar(0, 0)));
+    EXPECT_TRUE(MatOps::is_finite_scalar(ric.R_bar(0, 0)));
+    EXPECT_TRUE(MatOps::is_finite_scalar(ric.H_bar(0, 0)));
+    EXPECT_TRUE(MatOps::is_finite_scalar(ric.q_bar(0)));
+    EXPECT_TRUE(MatOps::is_finite_scalar(ric.r_bar(0)));
 
-    recover_dual_search_directions<Knot, L1TestModel>(kp, 1e-4, config);
+    recover_dual_search_directions<L1TestModel>(iter, prob, lin, dir, 1e-4, config);
 
-    EXPECT_TRUE(MatOps::is_finite_scalar(kp.dlam(0)));
-    EXPECT_TRUE(MatOps::is_finite_scalar(kp.ds(0)));
-    EXPECT_TRUE(MatOps::is_finite_scalar(kp.dsoft_s(0)));
+    EXPECT_TRUE(MatOps::is_finite_scalar(dir.dlam(0)));
+    EXPECT_TRUE(MatOps::is_finite_scalar(dir.ds(0)));
+    EXPECT_TRUE(MatOps::is_finite_scalar(dir.dsoft_s(0)));
 }
 
 TEST(BugfixTest, L1DualRecoveryFloorsNonpositiveLambda)
 {
-    using Knot = KnotPoint<double, 1, 1, 1, 0>;
-    Knot kp;
-    kp.set_zero();
+    StageIterate<double, 1, 1, 1> iter;
+    StageProblemData<double, 1, 0> prob;
+    StageLinearization<double, 1, 1, 1> lin;
+    StageDirection<double, 1, 1, 1> dir;
+    iter.set_zero();
+    prob.set_zero();
+    lin.set_zero();
+    dir.set_zero();
 
-    kp.s(0) = 1.0;
-    kp.lam(0) = 0.0;
-    kp.soft_s(0) = 1.0;
-    kp.g_val(0) = -0.9;
-    kp.C(0, 0) = 1.0;
-    kp.D(0, 0) = 1.0;
-    kp.dx(0) = 0.1;
-    kp.du(0) = 0.1;
-    L1TestModel::update_soft_constraint_weights(kp);
+    iter.s(0) = 1.0;
+    iter.lam(0) = 0.0;
+    iter.soft_s(0) = 1.0;
+    iter.g_val(0) = -0.9;
+    lin.C(0, 0) = 1.0;
+    lin.D(0, 0) = 1.0;
+    dir.dx(0) = 0.1;
+    dir.du(0) = 0.1;
+    L1TestModel::update_soft_constraint_weights(prob);
 
     SolverConfig config;
     config.min_barrier_slack = 1e-8;
 
-    recover_dual_search_directions<Knot, L1TestModel>(kp, 1e-4, config);
+    recover_dual_search_directions<L1TestModel>(iter, prob, lin, dir, 1e-4, config);
 
-    EXPECT_TRUE(MatOps::is_finite_scalar(kp.dlam(0)));
-    EXPECT_TRUE(MatOps::is_finite_scalar(kp.ds(0)));
-    EXPECT_TRUE(MatOps::is_finite_scalar(kp.dsoft_s(0)));
-    EXPECT_LT(std::abs(kp.ds(0)), 1e8)
+    EXPECT_TRUE(MatOps::is_finite_scalar(dir.dlam(0)));
+    EXPECT_TRUE(MatOps::is_finite_scalar(dir.ds(0)));
+    EXPECT_TRUE(MatOps::is_finite_scalar(dir.dsoft_s(0)));
+    EXPECT_LT(std::abs(dir.ds(0)), 1e8)
         << "L1 dual recovery must floor lambda before using it as a divisor.";
 }
 
@@ -1723,12 +1587,13 @@ TEST(BugfixTest, L1RestorationRebuildKeepsDualInsideBoxWhenSlackIsTiny)
     Access::mu(solver) = config.mu_init;
 
     auto& traj = Access::get_trajectory(solver);
+    auto& prob = Access::get_problem(solver);
     constexpr double w = L1TestModel::soft_weight;
     for (int k = 0; k <= 1; ++k) {
         traj[k].s(0) = 1e-12; // Forces saved_mu / s far above the L1 dual box.
         traj[k].lam(0) = 1.0;
         traj[k].soft_s(0) = 1.0;
-        L1TestModel::update_soft_constraint_weights(traj[k]);
+        L1TestModel::update_soft_constraint_weights(prob[k]);
     }
 
     (void)Access::feasibility_restoration(solver);
@@ -1759,13 +1624,14 @@ TEST(BugfixTest, L1SlackResetKeepsDualInsideBoxAndCentralPathWhenWeightIsSmall)
     Access::mu(solver) = config.mu_init;
 
     typename Solver::TrajArray traj;
+    auto& prob = Access::get_problem(solver);
     for (int k = 0; k <= 1; ++k) {
         traj[k].set_zero();
         traj[k].g_val(0) = 0.0;
         traj[k].s(0) = 1e-12;
         traj[k].lam(0) = 1e-12;
         traj[k].soft_s(0) = 1.0;
-        TinyWeightL1ResetModel::update_soft_constraint_weights(traj[k]);
+        TinyWeightL1ResetModel::update_soft_constraint_weights(prob[k]);
     }
 
     Access::apply_slack_reset(solver, traj);
@@ -1788,114 +1654,133 @@ TEST(BugfixTest, L1SlackResetKeepsDualInsideBoxAndCentralPathWhenWeightIsSmall)
 }
 
 namespace {
-template <typename TrajArray>
-class NoImprovementRestorationSolver : public RiccatiSolver<TrajArray, BugTestModel> {
+template <int MAX_N>
+class NoImprovementRestorationSolver : public RiccatiSolver<BugTestModel, MAX_N> {
 public:
-    LinearSolveResult solve(TrajArray& traj, int N, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+    using Base = RiccatiSolver<BugTestModel, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
+    LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
+        int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
+        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
     {
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx.setZero();
-            traj[k].du.setZero();
-            traj[k].ds.setZero();
-            traj[k].dlam.setZero();
-            traj[k].dsoft_s.setZero();
+            dir_out[k].set_zero();
         }
         return true;
     }
 };
 
-template <typename TrajArray>
-class TinyImprovementRestorationSolver : public RiccatiSolver<TrajArray, BugTestModel> {
+template <int MAX_N>
+class TinyImprovementRestorationSolver : public RiccatiSolver<BugTestModel, MAX_N> {
 public:
-    LinearSolveResult solve(TrajArray& traj, int N, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+    using Base = RiccatiSolver<BugTestModel, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
+    LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
+        int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
+        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
     {
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx.setZero();
-            traj[k].du.setZero();
-            traj[k].ds.setZero();
-            traj[k].dlam.setZero();
-            traj[k].dsoft_s.setZero();
+            dir_out[k].set_zero();
         }
         if (N > 0) {
-            traj[0].du(0) = -1e-6;
+            dir_out[0].du(0) = -1e-6;
         }
         return true;
     }
 };
 
-template <typename TrajArray>
-class SuccessfulRestorationSolver : public RiccatiSolver<TrajArray, BugTestModel> {
+template <int MAX_N> class SuccessfulRestorationSolver : public RiccatiSolver<BugTestModel, MAX_N> {
 public:
-    LinearSolveResult solve(TrajArray& traj, int N, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+    using Base = RiccatiSolver<BugTestModel, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
+    LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
+        int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
+        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
     {
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx.setZero();
-            traj[k].du.setZero();
-            traj[k].ds.setZero();
-            traj[k].dlam.setZero();
-            traj[k].dsoft_s.setZero();
+            dir_out[k].set_zero();
         }
         if (N > 0) {
-            traj[0].du(0) = -9.0; // BugTestModel: u=10 -> u=1, nearly feasible.
+            dir_out[0].du(0) = -9.0; // BugTestModel: u=10 -> u=1, nearly feasible.
         }
         return true;
     }
 };
 
-template <typename TrajArray>
-class CapturingRestorationPenaltySolver : public RiccatiSolver<TrajArray, BugTestModel> {
+template <int MAX_N>
+class CapturingRestorationPenaltySolver : public RiccatiSolver<BugTestModel, MAX_N> {
 public:
+    using Base = RiccatiSolver<BugTestModel, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
     bool called = false;
     double captured_R00 = 0.0;
     double captured_r0 = 0.0;
 
-    LinearSolveResult solve(TrajArray& traj, int /*N*/, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+    LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray& lin,
+        DirArray& dir_out, int /*N*/, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
+        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
     {
         called = true;
-        captured_R00 = traj[0].R(0, 0);
-        captured_r0 = traj[0].r(0);
+        captured_R00 = lin[0].R(0, 0);
+        captured_r0 = lin[0].r(0);
 
-        for (auto& kp : traj) {
-            kp.dx.setZero();
-            kp.du.setZero();
-            kp.ds.setZero();
-            kp.dlam.setZero();
-            kp.dsoft_s.setZero();
+        for (auto& d : dir_out) {
+            d.set_zero();
         }
         return false;
     }
 };
 
-template <typename TrajArray>
-class FailingCorrectorRiccatiSolver : public RiccatiSolver<TrajArray, BugTestModel> {
+template <int MAX_N>
+class FailingCorrectorRiccatiSolver : public RiccatiSolver<BugTestModel, MAX_N> {
 public:
+    using Base = RiccatiSolver<BugTestModel, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
     int calls = 0;
 
-    LinearSolveResult solve(TrajArray& /*traj*/, int /*N*/, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+    LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray&,
+        int /*N*/, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
+        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
     {
         ++calls;
         return calls == 1; // affine predictor succeeds; corrector fails.
     }
 };
 
-template <typename TrajArray>
-class TinyStepThenFailRecoverySolver : public RiccatiSolver<TrajArray, BugTestModel> {
+template <int MAX_N>
+class TinyStepThenFailRecoverySolver : public RiccatiSolver<BugTestModel, MAX_N> {
 public:
+    using Base = RiccatiSolver<BugTestModel, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
     int calls = 0;
 
-    LinearSolveResult solve(TrajArray& traj, int N, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+    LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
+        int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
+        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
     {
         ++calls;
         if (calls > 1) {
@@ -1903,18 +1788,15 @@ public:
         }
 
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx.setZero();
-            traj[k].du.setZero();
-            traj[k].ds.fill(-1.0e12); // force fraction-to-boundary alpha collapse
-            traj[k].dlam.setZero();
-            traj[k].dsoft_s.setZero();
-            traj[k].r_bar.setZero();
+            dir_out[k].set_zero();
+            dir_out[k].ds.fill(-1.0e12); // force fraction-to-boundary alpha collapse
+            this->workspace.stages[k].r_bar.setZero();
         }
         return true;
     }
 };
 
-}
+} // namespace
 
 TEST(BugfixTest, MehrotraRestorationBuildsFeasibilityPenalty)
 {
@@ -1925,7 +1807,7 @@ TEST(BugfixTest, MehrotraRestorationBuildsFeasibilityPenalty)
 
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = CapturingRestorationPenaltySolver<Solver::TrajArray>;
+    using FakeSolver = CapturingRestorationPenaltySolver<10>;
 
     Solver solver(1, Backend::CPU_SERIAL, config);
     auto fake_solver = std::make_unique<FakeSolver>();
@@ -1937,7 +1819,7 @@ TEST(BugfixTest, MehrotraRestorationBuildsFeasibilityPenalty)
     traj[0].s(0) = 1e-3;
     traj[0].lam(0) = 1.0;
     traj[1].u(0) = 10.0;
-    traj[1].s(0) = 1e-3;
+    traj[1].s(0) = 1.0;
     traj[1].lam(0) = 1.0;
 
     (void)Access::feasibility_restoration(solver);
@@ -1957,18 +1839,16 @@ TEST(BugfixTest, FeasibilityRestorationRequiresViolationImprovement)
 
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using TrajArray = Solver::TrajArray;
 
     Solver solver(1, Backend::CPU_SERIAL, config);
-    Access::set_linear_solver(
-        solver, std::make_unique<NoImprovementRestorationSolver<TrajArray>>());
+    Access::set_linear_solver(solver, std::make_unique<NoImprovementRestorationSolver<10>>());
 
     auto& traj = Access::get_trajectory(solver);
     traj[0].u(0) = 10.0; // BugTestModel constraint is u - 1 <= 0.
     traj[0].s(0) = 1e-3;
     traj[0].lam(0) = 1.0;
     traj[1].u(0) = 10.0;
-    traj[1].s(0) = 1e-3;
+    traj[1].s(0) = 1.0;
     traj[1].lam(0) = 1.0;
 
     EXPECT_FALSE(Access::feasibility_restoration(solver))
@@ -1986,18 +1866,16 @@ TEST(BugfixTest, FeasibilityRestorationRejectsTinyRelativeImprovement)
 
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using TrajArray = Solver::TrajArray;
 
     Solver solver(1, Backend::CPU_SERIAL, config);
-    Access::set_linear_solver(
-        solver, std::make_unique<TinyImprovementRestorationSolver<TrajArray>>());
+    Access::set_linear_solver(solver, std::make_unique<TinyImprovementRestorationSolver<10>>());
 
     auto& traj = Access::get_trajectory(solver);
     traj[0].u(0) = 10.0; // BugTestModel constraint is u - 1 <= 0.
     traj[0].s(0) = 1e-3;
     traj[0].lam(0) = 1.0;
     traj[1].u(0) = 10.0;
-    traj[1].s(0) = 1e-3;
+    traj[1].s(0) = 1.0;
     traj[1].lam(0) = 1.0;
 
     EXPECT_FALSE(Access::feasibility_restoration(solver))
@@ -2015,17 +1893,16 @@ TEST(BugfixTest, FeasibilityRestorationSuccessUpdatesCounters)
 
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using TrajArray = Solver::TrajArray;
 
     Solver solver(1, Backend::CPU_SERIAL, config);
-    Access::set_linear_solver(solver, std::make_unique<SuccessfulRestorationSolver<TrajArray>>());
+    Access::set_linear_solver(solver, std::make_unique<SuccessfulRestorationSolver<10>>());
 
     auto& traj = Access::get_trajectory(solver);
     traj[0].u(0) = 10.0; // BugTestModel constraint is u - 1 <= 0.
     traj[0].s(0) = 1e-3;
     traj[0].lam(0) = 1.0;
     traj[1].u(0) = 10.0;
-    traj[1].s(0) = 1e-3;
+    traj[1].s(0) = 1.0;
     traj[1].lam(0) = 1.0;
 
     EXPECT_TRUE(Access::feasibility_restoration(solver));
@@ -2038,7 +1915,7 @@ TEST(BugfixTest, MehrotraDoesNotUpdateMuWhenCorrectorSolveFails)
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = FailingCorrectorRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = FailingCorrectorRiccatiSolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -2067,7 +1944,7 @@ TEST(BugfixTest, TinyStepRecoveryFailureReturnsRestorationFailed)
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = TinyStepThenFailRecoverySolver<Solver::TrajArray>;
+    using FakeSolver = TinyStepThenFailRecoverySolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -2162,75 +2039,81 @@ TEST(BugfixTest, NanDynamicsResidualReturnsNumericalError)
 }
 
 namespace {
-template <typename TrajArray>
-class PostsolveMutatingRiccatiSolver : public RiccatiSolver<TrajArray, BugTestModel> {
+template <int MAX_N>
+class PostsolveMutatingRiccatiSolver : public RiccatiSolver<BugTestModel, MAX_N> {
 public:
-    LinearSolveResult solve(TrajArray& traj, int /*N*/, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+    using Base = RiccatiSolver<BugTestModel, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
+    LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
+        int /*N*/, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
+        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
     {
-        traj[0].dx(0) = 123.0;
-        traj[0].du(0) = 456.0;
-        traj[0].K(0, 0) = 789.0;
-        traj[0].r_bar(0) = 0.0;
+        dir_out[0].dx(0) = 123.0;
+        dir_out[0].du(0) = 456.0;
+        this->workspace.stages[0].K(0, 0) = 789.0;
+        this->workspace.stages[0].r_bar(0) = 0.0;
         return true;
     }
 };
-}
+} // namespace
 
 TEST(BugfixTest, PostsolveDoesNotMutateActiveDirections)
 {
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = PostsolveMutatingRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = PostsolveMutatingRiccatiSolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
 
     Solver solver(N, Backend::CPU_SERIAL, config);
-    auto& traj = Access::get_trajectory(solver);
-    traj[0].dx(0) = 1.0;
-    traj[0].du(0) = 2.0;
-    traj[0].K(0, 0) = 3.0;
+    auto& dir = Access::get_direction(solver);
+    dir[0].dx(0) = 1.0;
+    dir[0].du(0) = 2.0;
 
     Access::set_linear_solver(solver, std::make_unique<FakeSolver>());
 
     (void)Access::postsolve(solver, SolverStatus::UNSOLVED);
 
-    EXPECT_DOUBLE_EQ(traj[0].dx(0), 1.0);
-    EXPECT_DOUBLE_EQ(traj[0].du(0), 2.0);
-    EXPECT_DOUBLE_EQ(traj[0].K(0, 0), 3.0);
+    EXPECT_DOUBLE_EQ(dir[0].dx(0), 1.0);
+    EXPECT_DOUBLE_EQ(dir[0].du(0), 2.0);
 }
 
 namespace {
-template <typename TrajArray>
-class LateNaNDirectionRiccatiSolver : public RiccatiSolver<TrajArray, BugTestModel> {
+template <int MAX_N>
+class LateNaNDirectionRiccatiSolver : public RiccatiSolver<BugTestModel, MAX_N> {
 public:
-    LinearSolveResult solve(TrajArray& traj, int N, double /*mu*/, double /*reg*/,
-        InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+    using Base = RiccatiSolver<BugTestModel, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
+    LinearSolveResult solve(const IterArray&, const ProbArray&, const LinArray&, DirArray& dir_out,
+        int N, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
+        const SolverConfig& /*config*/, const DirArray* /*affine_dir*/ = nullptr) override
     {
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx.setZero();
-            traj[k].du.setZero();
-            traj[k].ds.setZero();
-            traj[k].dlam.setZero();
-            traj[k].dsoft_s.setZero();
-            traj[k].r_bar.setZero();
+            dir_out[k].set_zero();
+            this->workspace.stages[k].r_bar.setZero();
         }
-        traj[1].dx(0) = std::numeric_limits<double>::quiet_NaN();
+        dir_out[1].dx(0) = std::numeric_limits<double>::quiet_NaN();
         return true;
     }
 };
-}
+} // namespace
 
 TEST(BugfixTest, StepRejectsNaNDirectionBeyondFirstKnot)
 {
     constexpr int N = 2;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = LateNaNDirectionRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = LateNaNDirectionRiccatiSolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;

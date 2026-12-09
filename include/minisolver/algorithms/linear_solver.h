@@ -2,35 +2,37 @@
 #include "minisolver/algorithms/linear_solve_result.h"
 #include "minisolver/core/solver_options.h"
 #include "minisolver/core/types.h"
+#include <array>
 
 namespace minisolver {
 
-template <typename TrajArray> class LinearSolver {
+template <int NX, int NU, int NC, int NP, int MAX_N> class LinearSolver {
 public:
+    using IterArray = std::array<StageIterate<double, NX, NU, NC>, MAX_N + 1>;
+    using ProbArray = std::array<StageProblemData<double, NC, NP>, MAX_N + 1>;
+    using LinArray = std::array<StageLinearization<double, NX, NU, NC>, MAX_N + 1>;
+    using DirArray = std::array<StageDirection<double, NX, NU, NC>, MAX_N + 1>;
+
     virtual ~LinearSolver() = default;
 
-    // Solves the KKT system for the search direction (dx, du, ds, dlam)
-    // affine_traj: If provided, adds Mehrotra corrector term (ds_aff * dlam_aff) to the RHS
-    virtual LinearSolveResult solve(TrajArray& traj, int N, double mu, double reg,
-        InertiaStrategy strategy, const SolverConfig& config,
-        const TrajArray* affine_traj = nullptr)
+    virtual LinearSolveResult solve(const IterArray& traj, const ProbArray& prob_stages,
+        const LinArray& lin, DirArray& dir_out, int N, double mu, double reg,
+        InertiaStrategy strategy, const SolverConfig& config, const DirArray* affine_dir = nullptr)
         = 0;
 
-    // Overload for SOC (Second Order Correction)
-    virtual LinearSolveResult solve_soc(TrajArray& /*traj*/, const TrajArray& /*soc_rhs_traj*/,
-        int /*N*/, double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
-        const SolverConfig& /*config*/)
+    virtual LinearSolveResult solve_soc(const IterArray& /*barrier_traj*/,
+        const ProbArray& /*prob_stages*/, const LinArray& /*lin*/,
+        const IterArray& /*soc_rhs_traj*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/,
+        double /*reg*/, InertiaStrategy /*strategy*/, const SolverConfig& /*config*/)
     {
-        return false;
+        return { false };
     }
 
-    // Optional post-solve direction refinement. Implementations may use original_system
-    // as a read-only backup of the linearized system before in-place factorization.
-    virtual bool refine_direction(TrajArray& /*traj*/, const TrajArray& /*original_system*/,
-        int /*N*/, double /*mu*/, double /*reg*/, const SolverConfig& /*config*/)
+    virtual bool refine_direction(const IterArray& /*traj*/, const LinArray& /*lin*/,
+        DirArray& /*dir*/, int /*N*/, double /*mu*/, double /*reg*/, const SolverConfig& /*config*/)
     {
         return false;
     }
 };
 
-}
+} // namespace minisolver

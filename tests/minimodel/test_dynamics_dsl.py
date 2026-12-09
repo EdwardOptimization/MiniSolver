@@ -33,14 +33,21 @@ def test_dot_subject_to_generates_continuous_dynamics():
                 const auto xdot = Model::dynamics_continuous(x, u, p);
                 if (std::abs(xdot(0) - 3.0) > 1e-12) return 1;
 
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
-                kp.x(0) = 2.0;
-                kp.u(0) = 3.0;
-                Model::compute_dynamics(kp, minisolver::IntegratorType::EULER_EXPLICIT, 0.25);
-                if (std::abs(kp.f_resid(0) - 2.75) > 1e-12) return 2;
-                if (std::abs(kp.A(0, 0) - 1.0) > 1e-12) return 3;
-                if (std::abs(kp.B(0, 0) - 0.25) > 1e-12) return 4;
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
+                iter.x(0) = 2.0;
+                iter.u(0) = 3.0;
+                iter.f_resid = Model::integrate(
+                    iter.x, iter.u, prob.p, 0.25, minisolver::IntegratorType::EULER_EXPLICIT);
+                Model::eval_dynamics_linearization(
+                    iter, prob, minisolver::IntegratorType::EULER_EXPLICIT, 0.25, lin);
+                if (std::abs(iter.f_resid(0) - 2.75) > 1e-12) return 2;
+                if (std::abs(lin.A(0, 0) - 1.0) > 1e-12) return 3;
+                if (std::abs(lin.B(0, 0) - 0.25) > 1e-12) return 4;
                 return 0;
             }
             """,
@@ -86,7 +93,8 @@ def test_generated_explicit_runge_kutta_matches_independent_oracle():
             minus[column] -= eps
             f_plus = step(tuple(plus), control, dt, integrator)
             f_minus = step(tuple(minus), control, dt, integrator)
-            state_jacobian.append(tuple((f_plus[row] - f_minus[row]) / (2.0 * eps) for row in range(2)))
+            state_jacobian.append(
+                tuple((f_plus[row] - f_minus[row]) / (2.0 * eps) for row in range(2)))
         f_plus = step(state, control + eps, dt, integrator)
         f_minus = step(state, control - eps, dt, integrator)
         control_jacobian = tuple((f_plus[row] - f_minus[row]) / (2.0 * eps) for row in range(2))
@@ -111,22 +119,28 @@ def test_generated_explicit_runge_kutta_matches_independent_oracle():
 
                 int main() {{
                     using Model = minisolver::{model_name};
-                    minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                    kp.set_zero();
-                    kp.x(0) = {state[0]};
-                    kp.x(1) = {state[1]};
-                    kp.u(0) = {control};
-                    Model::compute_dynamics(
-                        kp, minisolver::IntegratorType::{integrator}, {dt});
+                    minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                    minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                    minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                    iter.set_zero();
+                    prob.set_zero();
+                    lin.set_zero();
+                    iter.x(0) = {state[0]};
+                    iter.x(1) = {state[1]};
+                    iter.u(0) = {control};
+                    iter.f_resid = Model::integrate(
+                        iter.x, iter.u, prob.p, {dt}, minisolver::IntegratorType::{integrator});
+                    Model::eval_dynamics_linearization(
+                        iter, prob, minisolver::IntegratorType::{integrator}, {dt}, lin);
 
-                    if (std::abs(kp.f_resid(0) - ({expected[0]:.17g})) > 1e-12) return 1;
-                    if (std::abs(kp.f_resid(1) - ({expected[1]:.17g})) > 1e-12) return 2;
-                    if (std::abs(kp.A(0, 0) - ({state_jacobian[0][0]:.17g})) > 1e-8) return 3;
-                    if (std::abs(kp.A(1, 0) - ({state_jacobian[0][1]:.17g})) > 1e-8) return 4;
-                    if (std::abs(kp.A(0, 1) - ({state_jacobian[1][0]:.17g})) > 1e-8) return 5;
-                    if (std::abs(kp.A(1, 1) - ({state_jacobian[1][1]:.17g})) > 1e-8) return 6;
-                    if (std::abs(kp.B(0, 0) - ({control_jacobian[0]:.17g})) > 1e-8) return 7;
-                    if (std::abs(kp.B(1, 0) - ({control_jacobian[1]:.17g})) > 1e-8) return 8;
+                    if (std::abs(iter.f_resid(0) - ({expected[0]:.17g})) > 1e-12) return 1;
+                    if (std::abs(iter.f_resid(1) - ({expected[1]:.17g})) > 1e-12) return 2;
+                    if (std::abs(lin.A(0, 0) - ({state_jacobian[0][0]:.17g})) > 1e-8) return 3;
+                    if (std::abs(lin.A(1, 0) - ({state_jacobian[0][1]:.17g})) > 1e-8) return 4;
+                    if (std::abs(lin.A(0, 1) - ({state_jacobian[1][0]:.17g})) > 1e-8) return 5;
+                    if (std::abs(lin.A(1, 1) - ({state_jacobian[1][1]:.17g})) > 1e-8) return 6;
+                    if (std::abs(lin.B(0, 0) - ({control_jacobian[0]:.17g})) > 1e-8) return 7;
+                    if (std::abs(lin.B(1, 0) - ({control_jacobian[1]:.17g})) > 1e-8) return 8;
                     return 0;
                 }}
                 """,
@@ -160,16 +174,23 @@ def test_next_subject_to_generates_discrete_dynamics_map():
                 static_assert(!minisolver::detail::has_jacobian_continuous_v<Model, double>,
                     "Next-generated models must not expose continuous Jacobians");
 
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
-                kp.x(0) = 2.0;
-                kp.u(0) = 3.0;
-                kp.p(0) = 0.25;
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
+                iter.x(0) = 2.0;
+                iter.u(0) = 3.0;
+                prob.p(0) = 0.25;
 
-                Model::compute_dynamics(kp, minisolver::IntegratorType::DISCRETE, 99.0);
-                if (std::abs(kp.f_resid(0) - 2.75) > 1e-12) return 1;
-                if (std::abs(kp.A(0, 0) - 1.0) > 1e-12) return 2;
-                if (std::abs(kp.B(0, 0) - 0.25) > 1e-12) return 3;
+                iter.f_resid = Model::integrate(
+                    iter.x, iter.u, prob.p, 99.0, minisolver::IntegratorType::DISCRETE);
+                Model::eval_dynamics_linearization(
+                    iter, prob, minisolver::IntegratorType::DISCRETE, 99.0, lin);
+                if (std::abs(iter.f_resid(0) - 2.75) > 1e-12) return 1;
+                if (std::abs(lin.A(0, 0) - 1.0) > 1e-12) return 2;
+                if (std::abs(lin.B(0, 0) - 0.25) > 1e-12) return 3;
                 return 0;
             }
             """,
@@ -197,13 +218,18 @@ def test_next_model_rejects_non_discrete_runtime_integrators():
 
             int main() {
                 using Model = minisolver::NextRuntimeMismatchModel;
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
-                kp.x(0) = 2.0;
-                kp.u(0) = 3.0;
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
+                iter.x(0) = 2.0;
+                iter.u(0) = 3.0;
 
                 try {
-                    Model::compute_dynamics(kp, minisolver::IntegratorType::EULER_EXPLICIT, 0.1);
+                    Model::eval_dynamics_linearization(
+                        iter, prob, minisolver::IntegratorType::EULER_EXPLICIT, 0.1, lin);
                     return 1;
                 } catch (const std::invalid_argument&) {
                 }
@@ -221,8 +247,8 @@ def test_next_model_rejects_non_discrete_runtime_integrators():
                 }
 
                 try {
-                    minisolver::detail::dispatch_compute_dynamics<Model>(
-                        kp, minisolver::IntegratorType::GAUSS_LEGENDRE_4, 0.1);
+                    minisolver::detail::dispatch_dynamics_linearization<Model>(
+                        iter, prob, minisolver::IntegratorType::GAUSS_LEGENDRE_4, 0.1, lin);
                     return 3;
                 } catch (const std::invalid_argument&) {
                 }
@@ -252,10 +278,15 @@ def test_dot_model_rejects_discrete_runtime_integrator():
 
             int main() {
                 using Model = minisolver::DotRuntimeMismatchModel;
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
                 try {
-                    Model::compute_dynamics(kp, minisolver::IntegratorType::DISCRETE, 0.1);
+                    Model::eval_dynamics_linearization(
+                        iter, prob, minisolver::IntegratorType::DISCRETE, 0.1, lin);
                 } catch (const std::invalid_argument&) {
                     return 0;
                 }
@@ -288,14 +319,18 @@ def test_generated_implicit_direct_calls_fail_loud_but_dispatch_succeeds():
             int main() {
                 using Model = minisolver::ImplicitDirectGuardModel;
 
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
-                kp.x(0) = 1.0;
-                kp.u(0) = 0.0;
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
+                iter.x(0) = 1.0;
+                iter.u(0) = 0.0;
 
                 try {
-                    Model::compute_dynamics(
-                        kp, minisolver::IntegratorType::GAUSS_LEGENDRE_4, 0.1);
+                    Model::eval_dynamics_linearization(
+                        iter, prob, minisolver::IntegratorType::GAUSS_LEGENDRE_4, 0.1, lin);
                     return 1;
                 } catch (const std::invalid_argument&) {
                 }
@@ -314,22 +349,28 @@ def test_generated_implicit_direct_calls_fail_loud_but_dispatch_succeeds():
                 }
 
                 minisolver::detail::dispatch_compute_dynamics<Model>(
-                    kp, minisolver::IntegratorType::GAUSS_LEGENDRE_4, 0.1);
-                if (!std::isfinite(kp.f_resid(0))) return 3;
-                if (!std::isfinite(kp.A(0, 0))) return 4;
-                if (!std::isfinite(kp.B(0, 0))) return 5;
+                    iter, prob, minisolver::IntegratorType::GAUSS_LEGENDRE_4, 0.1, lin);
+                if (!std::isfinite(iter.f_resid(0))) return 3;
+                if (!std::isfinite(lin.A(0, 0))) return 4;
+                if (!std::isfinite(lin.B(0, 0))) return 5;
 
                 const auto z = minisolver::detail::dispatch_integrate<Model>(
                     x_in, u_in, p_in, 0.1, minisolver::IntegratorType::GAUSS_LEGENDRE_4);
                 if (!std::isfinite(z(0))) return 6;
 
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> explicit_kp;
-                explicit_kp.set_zero();
-                explicit_kp.x(0) = 1.0;
-                explicit_kp.u(0) = 0.0;
-                Model::compute_dynamics(
-                    explicit_kp, minisolver::IntegratorType::RUNGE_KUTTA_4, 0.1);
-                if (!std::isfinite(explicit_kp.f_resid(0))) return 7;
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> explicit_iter;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> explicit_lin;
+                explicit_iter.set_zero();
+                explicit_lin.set_zero();
+                explicit_iter.x(0) = 1.0;
+                explicit_iter.u(0) = 0.0;
+                explicit_iter.f_resid = Model::integrate(
+                    explicit_iter.x, explicit_iter.u, prob.p, 0.1,
+                    minisolver::IntegratorType::RUNGE_KUTTA_4);
+                Model::eval_dynamics_linearization(
+                    explicit_iter, prob, minisolver::IntegratorType::RUNGE_KUTTA_4, 0.1,
+                    explicit_lin);
+                if (!std::isfinite(explicit_iter.f_resid(0))) return 7;
 
                 return 0;
             }

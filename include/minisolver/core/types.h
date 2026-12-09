@@ -1,6 +1,8 @@
 #pragma once
 #include "minisolver/core/solver_options.h"
 #include "minisolver/matrix/matrix_defs.h"
+#include <algorithm>
+#include <array>
 
 namespace minisolver {
 
@@ -246,199 +248,265 @@ struct LineSearchResult {
 };
 
 // =============================================================================
-// Sub-structure 1: KnotState
+// Buffer 1: ProblemData (1 copy per solver)
 //
-// Contains all vectors and scalars that participate in double-buffering.
-// These are the fields copied during prepare_candidate() and needed after
-// trajectory swap (primal/dual state, evaluation results, search directions,
-// cost/barrier gradients, feedback feedforward term).
-//
-// Skipped from this group are all large matrices, which are recomputed each
-// iteration by Model::compute_* and the Riccati solver.
+// Owns parameters, time steps, soft-constraint weights, and scaling factors.
+// Shared read-only across active and trial iterates during line search and KKT
+// solves; never copied during backtracking or predictor/corrector steps.
 // =============================================================================
-template <typename T, int _NX, int _NU, int _NC, int _NP> struct KnotState {
+template <typename T, int _NC, int _NP> struct StageProblemData {
 #ifdef USE_EIGEN
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 #endif
 
-    // --- Primal Variables ---
+    static constexpr int NC = _NC;
+    static constexpr int NP = _NP;
+
+    MSVec<T, _NP> p;
+    MSVec<T, _NC> l1_weight;
+    MSVec<T, _NC> l2_weight;
+    MSVec<T, _NC> constraint_row_scale;
+
+    StageProblemData() { set_zero(); }
+
+    void set_zero()
+    {
+        MatOps::setZero(p);
+        MatOps::setZero(l1_weight);
+        MatOps::setZero(l2_weight);
+        constraint_row_scale.fill(T(1));
+    }
+
+    void initialize_defaults()
+    {
+        MatOps::setZero(l1_weight);
+        MatOps::setZero(l2_weight);
+        constraint_row_scale.fill(T(1));
+    }
+};
+
+template <typename T, int _NC, int _NP, int MAX_N> struct ProblemData {
+    using StageType = StageProblemData<T, _NC, _NP>;
+    using StageArray = std::array<StageType, MAX_N + 1>;
+
+    StageArray stages;
+    std::array<double, MAX_N> dt {};
+    T objective_scale = T(1);
+
+    explicit ProblemData(double default_dt = 0.1) { reset(default_dt); }
+
+    StageType& operator[](int k) { return stages[static_cast<std::size_t>(k)]; }
+    const StageType& operator[](int k) const { return stages[static_cast<std::size_t>(k)]; }
+
+    void reset(double default_dt)
+    {
+        for (auto& st : stages) {
+            st.set_zero();
+        }
+        dt.fill(default_dt);
+        objective_scale = T(1);
+    }
+
+    void resize(int old_n, int new_n, double default_dt)
+    {
+        if (new_n > old_n) {
+            for (int k = old_n + 1; k <= new_n; ++k) {
+                stages[static_cast<std::size_t>(k)].set_zero();
+            }
+            for (int k = old_n; k < new_n; ++k) {
+                dt[static_cast<std::size_t>(k)] = default_dt;
+            }
+        }
+    }
+};
+
+// =============================================================================
+// Buffer 2: StageIterate (2-copy lightweight ping-pong in Trajectory)
+//
+// Contains ONLY primal-dual variables (x, u, s, lam, soft_s) and value-only
+// model evaluation outputs (cost, g_val, g_true, g_unscaled, f_resid).
+// Zero Jacobian/Hessian matrices, zero gradients, zero search directions.
+// =============================================================================
+template <typename T, int _NX, int _NU, int _NC> struct StageIterate {
+#ifdef USE_EIGEN
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+#endif
+
+    static constexpr int NX = _NX;
+    static constexpr int NU = _NU;
+    static constexpr int NC = _NC;
+
+    // --- Primal-Dual Variables ---
     MSVec<T, _NX> x;
     MSVec<T, _NU> u;
-    MSVec<T, _NP> p; // Parameters
+    MSVec<T, _NC> s;
+    MSVec<T, _NC> lam;
+    MSVec<T, _NC> soft_s;
 
-    // --- Dual Variables & Slacks ---
-    MSVec<T, _NC> s; // Slack variables
-    MSVec<T, _NC> lam; // Dual variables (Lambda)
-    MSVec<T, _NC> soft_s; // Soft constraint slack (L1)
-    MSVec<T, _NC> l1_weight; // Per-knot L1 soft weights
-    MSVec<T, _NC> l2_weight; // Per-knot L2 soft weights
-    // Note: The L1 soft constraint dual is computed implicitly. For same-row
-    // L1+L2 it is w1 + w2*soft_s - lam.
-    // No separate soft_dual variable is needed.
+    // --- Value-Only Evaluation Outputs ---
+    T cost = T(0);
+    T cost_unscaled = T(0);
+    MSVec<T, _NC> g_val; // QP/IPM constraint residual (scaled when row scaling active)
+    MSVec<T, _NC> g_true; // True nonlinear constraint residual (scaled when row scaling active)
+    MSVec<T, _NC> g_unscaled; // Raw model-unit true constraint residual
+    MSVec<T, _NX> f_resid; // Integrated next state f_d(x_k, u_k, p_k)
 
-    // --- Evaluation Results ---
-    T cost; // Scalar cost value
-    T cost_unscaled; // Raw objective value before optional objective/problem scaling
-    T objective_scale; // Active objective scale used by cost/q/r/Q/R/H
-    MSVec<T, _NC> g_val; // QP/IPM constraint residual packet used with C/D
-    MSVec<T, _NC> g_true; // True nonlinear constraint residual used by internal metrics
-    MSVec<T, _NC> g_unscaled; // Raw true residual before optional row scaling
-    MSVec<T, _NC> constraint_row_scale; // Active scale used by g_val/g_true/C/D
-    MSVec<T, _NX> f_resid; // Predicted next state f(x, u)
+    StageIterate() { set_zero(); }
 
-    // --- Cost Gradients ---
+    void set_zero()
+    {
+        MatOps::setZero(x);
+        MatOps::setZero(u);
+        s.fill(T(1));
+        lam.fill(T(1));
+        soft_s.fill(T(1));
+        cost = T(0);
+        cost_unscaled = T(0);
+        MatOps::setZero(g_val);
+        MatOps::setZero(g_true);
+        MatOps::setZero(g_unscaled);
+        MatOps::setZero(f_resid);
+    }
+
+    void initialize_defaults()
+    {
+        s.fill(T(1));
+        lam.fill(T(1));
+        soft_s.fill(T(1));
+    }
+};
+
+// =============================================================================
+// Buffer 3: StageLinearization (1 copy per solver)
+//
+// Contains first- and second-order model derivatives (q, r, Q, R, H, A, B, C, D)
+// evaluated once per outer iteration at the active iterate.
+// =============================================================================
+template <typename T, int _NX, int _NU, int _NC> struct StageLinearization {
+#ifdef USE_EIGEN
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+#endif
+
+    static constexpr int NX = _NX;
+    static constexpr int NU = _NU;
+    static constexpr int NC = _NC;
+
+    // --- Cost / Lagrangian Gradients ---
     MSVec<T, _NX> q;
     MSVec<T, _NU> r;
 
-    // --- Barrier Gradients (used in iteration logging) ---
-    MSVec<T, _NX> q_bar;
-    MSVec<T, _NU> r_bar;
+    // --- Cost / Lagrangian Hessians ---
+    MSMat<T, _NX, _NX> Q;
+    MSMat<T, _NU, _NU> R;
+    MSMat<T, _NU, _NX> H;
 
-    // --- Search Directions ---
+    // --- Discrete Dynamics Jacobians ---
+    MSMat<T, _NX, _NX> A;
+    MSMat<T, _NX, _NU> B;
+
+    // --- Constraint Jacobians ---
+    MSMat<T, _NC, _NX> C;
+    MSMat<T, _NC, _NU> D;
+
+    StageLinearization() { set_zero(); }
+
+    void set_zero()
+    {
+        MatOps::setZero(q);
+        MatOps::setZero(r);
+        MatOps::setIdentity(Q);
+        MatOps::setIdentity(R);
+        MatOps::setZero(H);
+        MatOps::setIdentity(A);
+        MatOps::setZero(B);
+        MatOps::setZero(C);
+        MatOps::setZero(D);
+    }
+};
+
+// =============================================================================
+// Buffer 4: StageDirection, AffineSlackDual & StageRiccatiWorkspace
+//
+// Decoupled KKT direction & Riccati factorization storage (1 copy in solver /
+// linear solver workspace).
+// =============================================================================
+template <typename T, int _NX, int _NU, int _NC> struct StageDirection {
+#ifdef USE_EIGEN
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+#endif
+
+    static constexpr int NX = _NX;
+    static constexpr int NU = _NU;
+    static constexpr int NC = _NC;
+
     MSVec<T, _NX> dx;
     MSVec<T, _NU> du;
     MSVec<T, _NC> ds;
     MSVec<T, _NC> dlam;
     MSVec<T, _NC> dsoft_s;
 
-    // --- Feedback Feedforward Term ---
-    MSVec<T, _NU> d;
-};
-
-// =============================================================================
-// Sub-structure 2: KnotMatrices
-//
-// Contains all large matrices that do NOT participate in double-buffering.
-// These are recomputed each iteration:
-//   - A, B, C, D, Q, R, H: by Model::compute_dynamics/constraints/cost
-//   - Q_bar, R_bar, H_bar: by compute_barrier_derivatives (Riccati)
-//   - K: by Riccati backward pass
-// =============================================================================
-template <typename T, int _NX, int _NU, int _NC> struct KnotMatrices {
-#ifdef USE_EIGEN
-    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
-#endif
-
-    // --- Dynamics Jacobians ---
-    MSMat<T, _NX, _NX> A; // State transition: dx_{k+1}/dx_k
-    MSMat<T, _NX, _NU> B; // Control influence: dx_{k+1}/du_k
-
-    // --- Constraint Jacobians ---
-    MSMat<T, _NC, _NX> C; // dg/dx
-    MSMat<T, _NC, _NU> D; // dg/du
-
-    // --- Cost Hessians ---
-    MSMat<T, _NX, _NX> Q; // d²L/dx²
-    MSMat<T, _NU, _NU> R; // d²L/du²
-    MSMat<T, _NU, _NX> H; // d²L/dudx (cross term)
-
-    // --- Barrier-Modified Hessians (Riccati Input) ---
-    MSMat<T, _NX, _NX> Q_bar;
-    MSMat<T, _NU, _NU> R_bar;
-    MSMat<T, _NU, _NX> H_bar;
-
-    // --- Feedback Gain Matrix ---
-    MSMat<T, _NU, _NX> K;
-};
-
-// =============================================================================
-// KnotPoint: Composite type via multiple inheritance
-//
-// Inherits from KnotState (vectors/scalars) and KnotMatrices (large matrices).
-// All existing access patterns (kp.x, kp.A, kp.dx, etc.) work unchanged
-// through inheritance — zero external API change.
-//
-// This enables:
-//   - Selective copy via base class assignment (copy_state_from)
-//   - Type-level distinction between buffered and non-buffered data
-//   - Foundation for future storage separation in Trajectory
-// =============================================================================
-template <typename T, int _NX, int _NU, int _NC, int _NP>
-struct KnotPoint : KnotState<T, _NX, _NU, _NC, _NP>, KnotMatrices<T, _NX, _NU, _NC> {
-#ifdef USE_EIGEN
-    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
-#endif
-
-    // === EXPOSE TEMPLATE ARGUMENTS AS CONSTANTS ===
-    static const int NX = _NX;
-    static const int NU = _NU;
-    static const int NC = _NC;
-    static const int NP = _NP;
-
-    // === TYPE ALIASES for sub-structures ===
-    using StateType = KnotState<T, _NX, _NU, _NC, _NP>;
-    using MatricesType = KnotMatrices<T, _NX, _NU, _NC>;
-
-    KnotPoint()
-    {
-        set_zero();
-        initialize_defaults();
-    }
+    StageDirection() { set_zero(); }
 
     void set_zero()
     {
-        // --- KnotState fields (vectors & scalars) ---
-        MatOps::setZero(this->x);
-        MatOps::setZero(this->u);
-        MatOps::setZero(this->p);
-        this->s.setOnes();
-        this->lam.setOnes();
-        this->soft_s.setOnes();
-        MatOps::setZero(this->l1_weight);
-        MatOps::setZero(this->l2_weight);
-
-        this->cost = 0;
-        this->cost_unscaled = 0;
-        this->objective_scale = 1;
-        MatOps::setZero(this->g_val);
-        MatOps::setZero(this->g_true);
-        MatOps::setZero(this->g_unscaled);
-        this->constraint_row_scale.setOnes();
-        MatOps::setZero(this->f_resid);
-        MatOps::setZero(this->q);
-        MatOps::setZero(this->r);
-        MatOps::setZero(this->q_bar);
-        MatOps::setZero(this->r_bar);
-        MatOps::setZero(this->dx);
-        MatOps::setZero(this->du);
-        MatOps::setZero(this->ds);
-        MatOps::setZero(this->dlam);
-        MatOps::setZero(this->dsoft_s);
-        MatOps::setZero(this->d);
-
-        // --- KnotMatrices fields (large matrices) ---
-        MatOps::setIdentity(this->A);
-        MatOps::setZero(this->B);
-        MatOps::setZero(this->C);
-        MatOps::setZero(this->D);
-        MatOps::setIdentity(this->Q);
-        MatOps::setIdentity(this->R);
-        MatOps::setZero(this->H);
-        MatOps::setZero(this->Q_bar);
-        MatOps::setZero(this->R_bar);
-        MatOps::setZero(this->H_bar);
-        MatOps::setZero(this->K);
-    }
-
-    void initialize_defaults()
-    {
-        this->s.fill(1.0);
-        this->lam.fill(1.0);
-        this->soft_s.fill(1.0);
-        MatOps::setZero(this->l1_weight);
-        MatOps::setZero(this->l2_weight);
-        this->constraint_row_scale.fill(1.0);
-        this->objective_scale = 1.0;
-    }
-
-    // =========================================================================
-    // Lightweight copy for double-buffering (Line Search candidate preparation).
-    // Copies only the KnotState base (vectors/scalars), skipping KnotMatrices
-    // (all large matrices) which are recomputed each iteration.
-    // =========================================================================
-    void copy_state_from(const KnotPoint& other)
-    {
-        static_cast<StateType&>(*this) = static_cast<const StateType&>(other);
+        MatOps::setZero(dx);
+        MatOps::setZero(du);
+        MatOps::setZero(ds);
+        MatOps::setZero(dlam);
+        MatOps::setZero(dsoft_s);
     }
 };
-}
+
+template <typename T, int _NC> struct AffineSlackDual {
+    static constexpr int NC = _NC;
+
+    MSVec<T, _NC> ds;
+    MSVec<T, _NC> dlam;
+    MSVec<T, _NC> dsoft_s;
+
+    AffineSlackDual() { set_zero(); }
+
+    void set_zero()
+    {
+        MatOps::setZero(ds);
+        MatOps::setZero(dlam);
+        MatOps::setZero(dsoft_s);
+    }
+};
+
+template <typename T, int _NX, int _NU, int _NC> struct StageRiccatiWorkspace {
+#ifdef USE_EIGEN
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+#endif
+
+    static constexpr int NX = _NX;
+    static constexpr int NU = _NU;
+    static constexpr int NC = _NC;
+
+    MSVec<T, _NC> sigma;
+    MSMat<T, _NX, _NX> Q_bar;
+    MSMat<T, _NU, _NU> R_bar;
+    MSMat<T, _NU, _NX> H_bar;
+    MSVec<T, _NX> q_bar;
+    MSVec<T, _NU> r_bar;
+    MSMat<T, _NU, _NX> K;
+    MSVec<T, _NU> d;
+    MSMat<T, _NX, _NX> Vxx;
+
+    StageRiccatiWorkspace() { set_zero(); }
+
+    void set_zero()
+    {
+        MatOps::setZero(sigma);
+        MatOps::setZero(Q_bar);
+        MatOps::setZero(R_bar);
+        MatOps::setZero(H_bar);
+        MatOps::setZero(q_bar);
+        MatOps::setZero(r_bar);
+        MatOps::setZero(K);
+        MatOps::setZero(d);
+        MatOps::setZero(Vxx);
+    }
+};
+
+} // namespace minisolver

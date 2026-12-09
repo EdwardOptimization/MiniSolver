@@ -2,39 +2,47 @@
 
 namespace {
 
-template <typename TrajArray>
-class AlwaysFailRiccatiSolver : public RiccatiSolver<TrajArray, BugTestModel> {
+template <int MAX_N> class AlwaysFailRiccatiSolver : public RiccatiSolver<BugTestModel, MAX_N> {
 public:
+    using Base = RiccatiSolver<BugTestModel, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
     int calls = 0;
 
-    LinearSolveResult solve(TrajArray& /*traj*/, int /*N*/, double /*mu*/, double /*reg*/,
+    LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/, double /*reg*/,
         InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+        const DirArray* /*affine_dir*/ = nullptr) override
     {
         ++calls;
-        return false;
+        return { false };
     }
 };
 
-template <typename TrajArray>
-class StalledDualRiccatiSolver : public RiccatiSolver<TrajArray, BugTestModel> {
+template <int MAX_N> class StalledDualRiccatiSolver : public RiccatiSolver<BugTestModel, MAX_N> {
 public:
+    using Base = RiccatiSolver<BugTestModel, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
     int calls = 0;
 
-    LinearSolveResult solve(TrajArray& traj, int N, double /*mu*/, double /*reg*/,
+    LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, DirArray& dir_out, int N, double /*mu*/, double /*reg*/,
         InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+        const DirArray* /*affine_dir*/ = nullptr) override
     {
         ++calls;
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx.setZero();
-            traj[k].du.setZero();
-            traj[k].ds.setZero();
-            traj[k].dlam.setZero();
-            traj[k].dsoft_s.setZero();
-            traj[k].r_bar.fill(1.0);
+            dir_out[k].set_zero();
+            this->workspace.stages[k].r_bar.fill(1.0);
         }
-        return true;
+        return { true };
     }
 };
 
@@ -47,8 +55,6 @@ struct AcceptedStepFeasibilityModel {
     static constexpr std::array<const char*, NX> state_names = { "x" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = { 0.0 };
-    static constexpr std::array<int, NC> constraint_types = { 0 };
 
     template <typename T>
     static MSVec<T, NX> integrate(
@@ -58,56 +64,89 @@ struct AcceptedStepFeasibilityModel {
     }
 
     template <typename T>
-    static void compute_dynamics(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType, double)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        kp.f_resid = kp.x;
-        kp.A.setIdentity();
-        kp.B.setZero();
+        iter.cost_unscaled = T(0);
+        iter.cost = T(0);
+        iter.g_unscaled(0) = iter.x(0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
     {
-        kp.g_val(0) = kp.x(0);
-        kp.C(0, 0) = T(1);
-        kp.D.setZero();
+        eval_stage_values(iter, prob);
+        iter.f_resid.setZero();
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double /*dt*/,
+        StageLinearization<T, NX, NU, NC>& lin)
     {
-        kp.cost = T(0);
-        kp.q.setZero();
-        kp.r.setZero();
-        kp.Q.setZero();
-        kp.R.setIdentity();
-        kp.H.setZero();
+        lin.A.setIdentity();
+        lin.B.setZero();
     }
 
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
     {
-        compute_cost_gn(kp);
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setIdentity();
+        lin.H.setZero();
+        lin.C(0, 0) = T(1);
+        lin.D.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q.setZero();
+        lin.r.setZero();
+        lin.Q.setZero();
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(1);
+        lin.D.setZero();
     }
 };
 
-template <typename TrajArray>
+template <int MAX_N>
 class AcceptedStepFeasibilityRiccatiSolver
-    : public RiccatiSolver<TrajArray, AcceptedStepFeasibilityModel> {
+    : public RiccatiSolver<AcceptedStepFeasibilityModel, MAX_N> {
 public:
+    using Base = RiccatiSolver<AcceptedStepFeasibilityModel, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
     int calls = 0;
 
-    LinearSolveResult solve(TrajArray& traj, int N, double /*mu*/, double /*reg*/,
+    LinearSolveResult solve(const IterArray& traj, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, DirArray& dir_out, int N, double /*mu*/, double /*reg*/,
         InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/ = nullptr) override
+        const DirArray* /*affine_dir*/ = nullptr) override
     {
         ++calls;
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx(0) = -2.0;
-            traj[k].du.setZero();
-            traj[k].ds(0) = 1.0 - traj[k].s(0);
-            traj[k].dlam.setZero();
-            traj[k].dsoft_s.setZero();
-            traj[k].r_bar.setZero();
+            dir_out[k].dx(0) = -2.0;
+            dir_out[k].du.setZero();
+            dir_out[k].ds(0) = 1.0 - traj[k].s(0);
+            dir_out[k].dlam.setZero();
+            dir_out[k].dsoft_s.setZero();
+            this->workspace.stages[k].r_bar.setZero();
         }
-        return true;
+        return { true };
     }
 };
 
@@ -352,7 +391,7 @@ TEST(TerminationTest, RtiFixedIterationDoesNotMaskLinearSolveFailure)
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = AlwaysFailRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = AlwaysFailRiccatiSolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -375,7 +414,7 @@ TEST(TerminationTest, LinearSolveRetriesEscalateRegularizationWithinBounds)
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = AlwaysFailRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = AlwaysFailRiccatiSolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -407,7 +446,7 @@ TEST(TerminationTest, SuccessfulLinearSolveDecaysRegularizationWhenAlphaIsHealth
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = StalledDualRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = StalledDualRiccatiSolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -437,7 +476,7 @@ TEST(TerminationTest, AcceptableNmpcPrimalFeasibleSkipsDirectionFailure)
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = AlwaysFailRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = AlwaysFailRiccatiSolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -474,7 +513,7 @@ TEST(TerminationTest, AcceptableNmpcCallbackDoesNotSkipDirectionSolve)
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = AlwaysFailRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = AlwaysFailRiccatiSolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -511,7 +550,7 @@ TEST(TerminationTest, AcceptableNmpcInvalidReuseGuessDoesNotSkipDirectionSolve)
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = AlwaysFailRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = AlwaysFailRiccatiSolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -547,7 +586,7 @@ TEST(TerminationTest, AcceptableNmpcAcceptedStepRefreshesPrimalResidual)
     constexpr int N = 1;
     using Solver = MiniSolver<AcceptedStepFeasibilityModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<AcceptedStepFeasibilityModel, 10>;
-    using FakeSolver = AcceptedStepFeasibilityRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = AcceptedStepFeasibilityRiccatiSolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -588,7 +627,7 @@ TEST(TerminationTest, ResidualStagnationLoopStatusWaitsForPostsolveFeasibleQuali
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = StalledDualRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = StalledDualRiccatiSolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -632,7 +671,7 @@ TEST(TerminationTest, AcceptableNmpcColdStartDoesNotSkipDirectionSolve)
     constexpr int N = 1;
     using Solver = MiniSolver<BugTestModel, 10>;
     using Access = minisolver::test::SolverInternalAccess<BugTestModel, 10>;
-    using FakeSolver = AlwaysFailRiccatiSolver<Solver::TrajArray>;
+    using FakeSolver = AlwaysFailRiccatiSolver<10>;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;

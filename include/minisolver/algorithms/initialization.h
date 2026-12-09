@@ -18,13 +18,13 @@ struct InitializationKernel {
         return !has_valid_primal_dual_guess;
     }
 
-    template <typename Model, typename Knot>
+    template <typename Model, typename IterStage, typename ProbStage>
     static void initialize_mixed_l1_l2_constraint_primal_dual(
-        Knot& kp, int i, double mu, const SolverConfig& config)
+        IterStage& iter, const ProbStage& prob, int i, double mu, const SolverConfig& config)
     {
-        const double g = kp.g_val(i);
-        const double w1 = kp.l1_weight(i);
-        const double w2 = kp.l2_weight(i);
+        const double g = iter.g_val(i);
+        const double w1 = prob.l1_weight(i);
+        const double w2 = prob.l2_weight(i);
         const double floor = barrier_floor(config);
 
         auto centrality_residual = [g, w1, w2, mu](double soft_s) {
@@ -37,12 +37,12 @@ struct InitializationKernel {
 
         double lo = std::max(floor, (g >= 0.0) ? (g + floor) : floor);
         double hi = std::max(lo + 1.0, 2.0 * lo);
-        for (int iter = 0; iter < 80 && centrality_residual(hi) <= 0.0; ++iter) {
+        for (int step = 0; step < 80 && centrality_residual(hi) <= 0.0; ++step) {
             hi = 2.0 * hi + 1.0;
         }
 
         double soft_s = 0.5 * (lo + hi);
-        for (int iter = 0; iter < 80; ++iter) {
+        for (int step = 0; step < 80; ++step) {
             const double residual = centrality_residual(soft_s);
             if (residual > 0.0) {
                 hi = soft_s;
@@ -59,37 +59,26 @@ struct InitializationKernel {
             }
         }
 
-        kp.soft_s(i) = std::max(config.min_barrier_slack, soft_s);
-        kp.s(i) = std::max(config.min_barrier_slack, kp.soft_s(i) - g);
-        kp.lam(i) = mu / kp.s(i);
+        iter.soft_s(i) = std::max(config.min_barrier_slack, soft_s);
+        iter.s(i) = std::max(config.min_barrier_slack, iter.soft_s(i) - g);
+        iter.lam(i) = mu / iter.s(i);
     }
 
-    template <typename Model, typename Knot>
-    static void initialize_constraint_primal_dual(
-        Knot& kp, int i, double mu, const SolverConfig& config = SolverConfig())
+    template <typename Model, typename IterStage, typename ProbStage>
+    static void initialize_constraint_primal_dual(IterStage& iter, ProbStage& prob, int i,
+        double mu, const SolverConfig& config = SolverConfig(), double objective_scale = 1.0)
     {
-        update_soft_constraint_weights<Model>(kp);
-        apply_soft_constraint_weight_scaling<Model>(kp, config);
-        double g = kp.g_val(i);
+        refresh_soft_constraint_weights<Model>(prob, objective_scale, config);
+        double g = iter.g_val(i);
 
-        if (hard_constraint_row<Model>(i)) { // Hard Constraint
-            // If g <= 0, choose s ~= -g so the initial hard-constraint
-            // residual is small. If g > 0, no positive slack can satisfy
-            // g + s = 0; scale s with the violation magnitude instead of the
-            // tiny floor to keep lambda/s well-conditioned in the first IPM
-            // linear system.
+        if (hard_constraint_row<Model>(i)) {
             double s_val = std::max(initial_slack_floor(config), std::abs(g));
-            kp.s(i) = s_val;
-            kp.lam(i) = mu / s_val;
-        } else if (active_mixed_l1_l2_soft_constraint<Model>(kp, i, config)) {
-            initialize_mixed_l1_l2_constraint_primal_dual<Model>(kp, i, mu, config);
-        } else if (active_l1_soft_constraint<Model>(kp, i, config)) {
-            const double w = kp.l1_weight(i);
-            // Central Path:
-            // 1) g + s - soft_s = 0
-            // 2) s * lam = mu
-            // 3) soft_s * (w - lam) = mu
-            // Reduce to quadratic in lam: g*lam^2 - (g*w - 2*mu)*lam - mu*w = 0
+            iter.s(i) = s_val;
+            iter.lam(i) = mu / s_val;
+        } else if (active_mixed_l1_l2_soft_constraint<Model>(prob, i, config)) {
+            initialize_mixed_l1_l2_constraint_primal_dual<Model>(iter, prob, i, mu, config);
+        } else if (active_l1_soft_constraint<Model>(prob, i, config)) {
+            const double w = prob.l1_weight(i);
             double a = g;
             double b = -(g * w - 2 * mu);
             double c = -mu * w;
@@ -108,49 +97,46 @@ struct InitializationKernel {
             const double soft_dual_floor = l1_soft_dual_floor(w, config);
             lam_val = std::max(soft_dual_floor, std::min(w - soft_dual_floor, lam_val));
 
-            kp.lam(i) = lam_val;
-            kp.s(i) = mu / lam_val;
-            kp.soft_s(i) = mu / (w - lam_val);
+            iter.lam(i) = lam_val;
+            iter.s(i) = mu / lam_val;
+            iter.soft_s(i) = mu / (w - lam_val);
         } else {
-            const double w = effective_l2_soft_weight<Model>(kp, i, config);
-            // Central Path:
-            // 1) g + s - lam/w = 0
-            // 2) s * lam = mu
-            // Reduce to quadratic in lam: lam^2 - g*w*lam - mu*w = 0
+            const double w = effective_l2_soft_weight<Model>(prob, i, config);
             double b = -g * w;
             double c = -mu * w;
             double delta = b * b - 4 * c;
             double lam_val = (-b + std::sqrt(delta)) / 2.0;
 
-            kp.lam(i) = std::max(barrier_floor(config), lam_val);
-            kp.s(i) = mu / kp.lam(i);
+            iter.lam(i) = std::max(barrier_floor(config), lam_val);
+            iter.s(i) = mu / iter.lam(i);
         }
     }
 };
 
 struct WarmStartKernel {
-    template <typename Model, typename TrajArray>
-    static double average_complementarity_gap(
-        const TrajArray& traj, int N, const SolverConfig& config, double fallback_mu)
+    template <typename Model, typename IterArray, typename ProbArray>
+    static double average_complementarity_gap(const IterArray& traj, const ProbArray& prob_stages,
+        int N, const SolverConfig& config, double fallback_mu)
     {
         double total_gap = 0.0;
         int total_pairs = 0;
 
         for (int k = 0; k <= N; ++k) {
-            const auto& kp = traj[k];
+            const auto& iter = traj[k];
+            const auto& prob = prob_stages[k];
             for (int i = 0; i < Model::NC; ++i) {
-                const double s = kp.s(i);
-                const double lam = kp.lam(i);
+                const double s = iter.s(i);
+                const double lam = iter.lam(i);
                 if (std::isfinite(s) && std::isfinite(lam) && s > 0.0 && lam > 0.0) {
                     total_gap += s * lam;
                     ++total_pairs;
                 }
 
-                if (active_l1_soft_constraint<Model>(kp, i, config)) {
-                    const double w = kp.l1_weight(i);
-                    const double soft_s = kp.soft_s(i);
+                if (active_l1_soft_constraint<Model>(prob, i, config)) {
+                    const double w = prob.l1_weight(i);
+                    const double soft_s = iter.soft_s(i);
                     const double soft_dual
-                        = l1_soft_dual_gap_from_values<Model>(kp, i, lam, soft_s);
+                        = l1_soft_dual_gap_from_values<Model>(prob, i, lam, soft_s);
                     if (std::isfinite(soft_s) && std::isfinite(soft_dual) && soft_s > 0.0
                         && soft_dual > l1_soft_dual_floor(w, config)) {
                         total_gap += soft_s * soft_dual;
@@ -188,9 +174,10 @@ struct WarmStartKernel {
         return std::max(lo, std::min(hi, reg));
     }
 
-    template <typename Model, typename TrajArray>
-    static double select_barrier_mu(const SolverConfig& config, const TrajArray& traj, int N,
-        double previous_mu, bool can_reuse_primal_dual, double objective_scale)
+    template <typename Model, typename IterArray, typename ProbArray>
+    static double select_barrier_mu(const SolverConfig& config, const IterArray& traj,
+        const ProbArray& prob_stages, int N, double previous_mu, bool can_reuse_primal_dual,
+        double objective_scale)
     {
         const double mu_init = objective_scale * config.mu_init;
         if (!can_reuse_primal_dual) {
@@ -201,7 +188,8 @@ struct WarmStartKernel {
         case WarmStartBarrierMode::REUSE_PREVIOUS_MU:
             return clamp_mu(config, previous_mu, objective_scale);
         case WarmStartBarrierMode::FROM_COMPLEMENTARITY_GAP:
-            return clamp_mu(config, average_complementarity_gap<Model>(traj, N, config, mu_init),
+            return clamp_mu(config,
+                average_complementarity_gap<Model>(traj, prob_stages, N, config, mu_init),
                 objective_scale);
         case WarmStartBarrierMode::RESET_TO_MU_INIT:
         default:

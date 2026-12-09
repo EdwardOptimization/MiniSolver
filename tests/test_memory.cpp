@@ -114,69 +114,85 @@ struct SocTriggerModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
-    {
-        kp.f_resid(0) = kp.x(0) + kp.u(0) * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-    }
-
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& /*kp*/) { }
-
-    template <typename T> static void compute_cost_impl(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
         // Quadratic objective so candidate always increases phi when x moves away from 0.
-        kp.cost = kp.x(0) * kp.x(0) + kp.u(0) * kp.u(0);
-        kp.q(0) = 2.0 * kp.x(0);
-        kp.r(0) = 2.0 * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2.0;
-        kp.H.setZero();
+        iter.cost_unscaled = iter.x(0) * iter.x(0) + iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
     }
 
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_impl(kp);
-    }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_impl(kp);
-    }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_impl(kp);
-    }
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        iter.cost_unscaled = iter.x(0) * iter.x(0);
+        iter.cost = iter.cost_unscaled;
+        iter.f_resid.setZero();
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r(0) = T(2.0) * iter.u(0);
+        lin.Q(0, 0) = T(2.0);
+        lin.R(0, 0) = T(2.0);
+        lin.H.setZero();
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * iter.x(0);
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
     }
 };
 
-template <typename TrajArray> class SocNoAllocLinearSolver final : public LinearSolver<TrajArray> {
+template <int MAX_N>
+class SocNoAllocLinearSolver final : public LinearSolver<SocTriggerModel::NX, SocTriggerModel::NU,
+                                         SocTriggerModel::NC, SocTriggerModel::NP, MAX_N> {
 public:
-    LinearSolveResult solve(TrajArray& /*traj*/, int /*N*/, double /*mu*/, double /*reg*/,
+    using Base = LinearSolver<SocTriggerModel::NX, SocTriggerModel::NU, SocTriggerModel::NC,
+        SocTriggerModel::NP, MAX_N>;
+    using typename Base::DirArray;
+    using typename Base::IterArray;
+    using typename Base::LinArray;
+    using typename Base::ProbArray;
+
+    LinearSolveResult solve(const IterArray& /*traj*/, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, DirArray& /*dir_out*/, int /*N*/, double /*mu*/, double /*reg*/,
         InertiaStrategy /*strategy*/, const SolverConfig& /*config*/,
-        const TrajArray* /*affine_traj*/) override
+        const DirArray* /*affine_dir*/ = nullptr) override
     {
-        return true;
+        return { true };
     }
 
-    LinearSolveResult solve_soc(TrajArray& traj, const TrajArray& /*soc_rhs_traj*/, int N,
+    LinearSolveResult solve_soc(const IterArray& /*barrier_traj*/, const ProbArray& /*prob_stages*/,
+        const LinArray& /*lin*/, const IterArray& /*soc_rhs_traj*/, DirArray& dir_out, int N,
         double /*mu*/, double /*reg*/, InertiaStrategy /*strategy*/,
         const SolverConfig& /*config*/) override
     {
         for (int k = 0; k <= N; ++k) {
-            traj[k].dx.setZero();
-            traj[k].du.setZero();
-            traj[k].ds.setZero();
-            traj[k].dlam.setZero();
-            traj[k].dsoft_s.setZero();
+            dir_out[k].set_zero();
         }
-        return true;
+        return { true };
     }
 };
 
@@ -397,13 +413,19 @@ TEST(MemoryTest, ZeroMalloc_FilterSOC_Path)
 {
     // Construct everything before enabling memory instrumentation.
     constexpr int MAX_N = 3;
-    using TrajectoryType = Trajectory<KnotPoint<double, SocTriggerModel::NX, SocTriggerModel::NU,
-                                          SocTriggerModel::NC, SocTriggerModel::NP>,
-        MAX_N>;
-    using TrajArray = typename TrajectoryType::TrajArray;
+    using IterStage
+        = StageIterate<double, SocTriggerModel::NX, SocTriggerModel::NU, SocTriggerModel::NC>;
+    using LinStage
+        = StageLinearization<double, SocTriggerModel::NX, SocTriggerModel::NU, SocTriggerModel::NC>;
+    using DirStage
+        = StageDirection<double, SocTriggerModel::NX, SocTriggerModel::NU, SocTriggerModel::NC>;
+    using TrajectoryType = Trajectory<IterStage, MAX_N>;
+    using ProblemDataType = ProblemData<double, SocTriggerModel::NC, SocTriggerModel::NP, MAX_N>;
+    using LinArray = std::array<LinStage, MAX_N + 1>;
+    using DirArray = std::array<DirStage, MAX_N + 1>;
 
     FilterLineSearch<SocTriggerModel, MAX_N> line_search;
-    SocNoAllocLinearSolver<TrajArray> linear_solver;
+    SocNoAllocLinearSolver<MAX_N> linear_solver;
 
     SolverConfig config;
     config.print_level = PrintLevel::NONE;
@@ -416,8 +438,10 @@ TEST(MemoryTest, ZeroMalloc_FilterSOC_Path)
     TrajectoryType trajectory(/*initial_N=*/1);
     trajectory.N = 1;
 
-    std::array<double, MAX_N> dt_traj;
-    dt_traj.fill(1.0);
+    ProblemDataType problem(1.0);
+    LinArray active_lin;
+    DirArray dir;
+    DirArray dir_soc;
 
     auto& active = trajectory.active();
     // Active is perfectly feasible with zero cost/defect.
@@ -428,22 +452,24 @@ TEST(MemoryTest, ZeroMalloc_FilterSOC_Path)
 
     // Provide a direction that makes the first candidate worse (rejected),
     // with alpha=1.0 so SOC branch is taken.
-    active[0].dx(0) = 1.0;
-    active[1].dx(0) = 0.0;
-    active[0].du(0) = 0.0;
-    active[1].du(0) = 0.0;
+    dir[0].dx(0) = 1.0;
+    dir[1].dx(0) = 0.0;
+    dir[0].du(0) = 0.0;
+    dir[1].du(0) = 0.0;
 
-    // Ensure initial metrics are computed.
+    // Ensure initial metrics and linearization are computed.
     for (int k = 0; k <= trajectory.N; ++k) {
-        SocTriggerModel::compute(
-            active[k], config.integrator, (k < trajectory.N) ? dt_traj[k] : 0.0);
+        const double current_dt
+            = (k < trajectory.N) ? problem.dt[static_cast<std::size_t>(k)] : 0.0;
+        detail::evaluate_model_stage_raw<SocTriggerModel>(
+            active[k], problem[k], config, current_dt, active_lin[k], k == trajectory.N);
     }
 
     g_allocation_count = 0;
     g_memory_check_active = true;
-    const LineSearchResult result
-        = line_search.search(trajectory, linear_solver, dt_traj, /*mu=*/0.1,
-            /*reg=*/1e-4, config);
+    const LineSearchResult result = line_search.search(trajectory, problem, active_lin, dir,
+        linear_solver, dir_soc, /*mu=*/0.1,
+        /*reg=*/1e-4, config);
     g_memory_check_active = false;
 
     const double alpha = result.alpha;
@@ -463,8 +489,6 @@ struct MemTestImplicitModel {
     static constexpr std::array<const char*, NX> state_names = { "x", "y" };
     static constexpr std::array<const char*, NU> control_names = { "u" };
     static constexpr std::array<const char*, NP> param_names = {};
-    static constexpr std::array<double, NC> constraint_weights = {};
-    static constexpr std::array<int, NC> constraint_types = {};
 
     template <typename T>
     static MSVec<T, NX> dynamics_continuous(
@@ -480,15 +504,14 @@ struct MemTestImplicitModel {
 
 TEST(MemoryTest, ZeroMalloc_ImplicitIntegrator)
 {
-    using Knot = KnotPoint<double, 2, 1, 0, 0>;
-
     NewtonConfig nc;
     nc.max_iters = 10;
 
-    Knot kp;
-    kp.set_zero();
-    kp.x(0) = 1.0;
-    kp.x(1) = 2.0;
+    StageIterate<double, 2, 1, 0> iter;
+    StageProblemData<double, 0, 0> prob;
+    StageLinearization<double, 2, 1, 0> lin;
+    iter.x(0) = 1.0;
+    iter.x(1) = 2.0;
 
     g_allocation_count = 0;
     g_memory_check_active = true;
@@ -496,19 +519,19 @@ TEST(MemoryTest, ZeroMalloc_ImplicitIntegrator)
     // Backward Euler
     for (int i = 0; i < 100; ++i) {
         ImplicitIntegrator<MemTestImplicitModel>::compute_dynamics(
-            kp, IntegratorType::EULER_IMPLICIT, 0.1, nc);
+            iter, prob, IntegratorType::EULER_IMPLICIT, 0.1, lin, nc);
     }
 
     // Implicit Midpoint
     for (int i = 0; i < 100; ++i) {
         ImplicitIntegrator<MemTestImplicitModel>::compute_dynamics(
-            kp, IntegratorType::GAUSS_LEGENDRE_2, 0.1, nc);
+            iter, prob, IntegratorType::GAUSS_LEGENDRE_2, 0.1, lin, nc);
     }
 
     // Gauss-Legendre (2-stage, 2*NX=4 coupled Newton)
     for (int i = 0; i < 100; ++i) {
         ImplicitIntegrator<MemTestImplicitModel>::compute_dynamics(
-            kp, IntegratorType::GAUSS_LEGENDRE_4, 0.1, nc);
+            iter, prob, IntegratorType::GAUSS_LEGENDRE_4, 0.1, lin, nc);
     }
 
     g_memory_check_active = false;

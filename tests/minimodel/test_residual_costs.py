@@ -25,9 +25,13 @@ def test_add_residual_generates_true_gauss_newton_hessian():
 
             int main() {
                 using Model = minisolver::ResidualCostModel;
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
-                kp.x(0) = 0.4;
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
+                iter.x(0) = 0.4;
 
                 const double s = std::sin(0.4);
                 const double c = std::cos(0.4);
@@ -36,15 +40,15 @@ def test_add_residual_generates_true_gauss_newton_hessian():
                 const double expected_gn_hess = 3.0 * c * c;
                 const double expected_exact_hess = 3.0 * (c * c - s * s);
 
-                Model::compute_cost_gn(kp);
-                if (std::abs(kp.cost - expected_cost) > 1e-12) return 1;
-                if (std::abs(kp.q(0) - expected_grad) > 1e-12) return 2;
-                if (std::abs(kp.Q(0,0) - expected_gn_hess) > 1e-12) return 3;
+                Model::eval_stage_values(iter, prob);
+                Model::eval_stage_linearization<double, 0>(iter, prob, lin);
+                if (std::abs(iter.cost - expected_cost) > 1e-12) return 1;
+                if (std::abs(lin.q(0) - expected_grad) > 1e-12) return 2;
+                if (std::abs(lin.Q(0,0) - expected_gn_hess) > 1e-12) return 3;
 
-                Model::compute_cost_exact(kp);
-                if (std::abs(kp.cost - expected_cost) > 1e-12) return 4;
-                if (std::abs(kp.q(0) - expected_grad) > 1e-12) return 5;
-                if (std::abs(kp.Q(0,0) - expected_exact_hess) > 1e-12) return 6;
+                Model::eval_stage_linearization<double, 1>(iter, prob, lin);
+                if (std::abs(lin.q(0) - expected_grad) > 1e-12) return 5;
+                if (std::abs(lin.Q(0,0) - expected_exact_hess) > 1e-12) return 6;
                 return 0;
             }
             """,
@@ -72,10 +76,14 @@ def test_add_residual_mixes_general_objective_and_vector_weights():
 
             int main() {
                 using Model = minisolver::MixedResidualCostModel;
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
-                kp.x(0) = 0.3;
-                kp.u(0) = -0.2;
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
+                iter.x(0) = 0.3;
+                iter.u(0) = -0.2;
 
                 const double x = 0.3;
                 const double u = -0.2;
@@ -87,16 +95,17 @@ def test_add_residual_mixes_general_objective_and_vector_weights():
                 const double expected_gn_Q = 12.0 * x * x + 2.0 * c * c;
                 const double expected_exact_Q = 12.0 * x * x + 2.0 * (c * c - s * s);
 
-                Model::compute_cost_gn(kp);
-                if (std::abs(kp.cost - expected_cost) > 1e-12) return 1;
-                if (std::abs(kp.q(0) - expected_q) > 1e-12) return 2;
-                if (std::abs(kp.r(0) - expected_r) > 1e-12) return 3;
-                if (std::abs(kp.Q(0,0) - expected_gn_Q) > 1e-12) return 4;
-                if (std::abs(kp.R(0,0) - 0.5) > 1e-12) return 5;
+                Model::eval_stage_values(iter, prob);
+                Model::eval_stage_linearization<double, 0>(iter, prob, lin);
+                if (std::abs(iter.cost - expected_cost) > 1e-12) return 1;
+                if (std::abs(lin.q(0) - expected_q) > 1e-12) return 2;
+                if (std::abs(lin.r(0) - expected_r) > 1e-12) return 3;
+                if (std::abs(lin.Q(0,0) - expected_gn_Q) > 1e-12) return 4;
+                if (std::abs(lin.R(0,0) - 0.5) > 1e-12) return 5;
 
-                Model::compute_cost_exact(kp);
-                if (std::abs(kp.Q(0,0) - expected_exact_Q) > 1e-12) return 6;
-                if (std::abs(kp.R(0,0) - 0.5) > 1e-12) return 7;
+                Model::eval_stage_linearization<double, 1>(iter, prob, lin);
+                if (std::abs(lin.Q(0,0) - expected_exact_Q) > 1e-12) return 6;
+                if (std::abs(lin.R(0,0) - 0.5) > 1e-12) return 7;
                 return 0;
             }
             """,
@@ -123,16 +132,21 @@ def test_add_residual_terminal_stage_projects_controls():
 
             int main() {
                 using Model = minisolver::TerminalResidualCostModel;
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
-                kp.x(0) = 3.0;
-                kp.u(0) = 10.0;
-                Model::compute_terminal_cost_gn(kp);
-                if (std::abs(kp.cost - 9.0) > 1e-12) return 1;
-                if (std::abs(kp.q(0) - 6.0) > 1e-12) return 2;
-                if (std::abs(kp.r(0)) > 1e-12) return 3;
-                if (std::abs(kp.Q(0,0) - 2.0) > 1e-12) return 4;
-                if (std::abs(kp.R(0,0)) > 1e-12) return 5;
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
+                iter.x(0) = 3.0;
+                iter.u(0) = 10.0;
+                Model::eval_terminal_values(iter, prob);
+                Model::eval_terminal_linearization<double, 0>(iter, prob, lin);
+                if (std::abs(iter.cost - 9.0) > 1e-12) return 1;
+                if (std::abs(lin.q(0) - 6.0) > 1e-12) return 2;
+                if (std::abs(lin.r(0)) > 1e-12) return 3;
+                if (std::abs(lin.Q(0,0) - 2.0) > 1e-12) return 4;
+                if (std::abs(lin.R(0,0)) > 1e-12) return 5;
                 return 0;
             }
             """,
@@ -160,20 +174,24 @@ def test_add_residual_accepts_parameter_vector_weight():
 
             int main() {
                 using Model = minisolver::ParameterResidualWeightModel;
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
-                kp.x(0) = 0.5;
-                kp.p(0) = 4.0;
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
+                iter.x(0) = 0.5;
+                prob.p(0) = 4.0;
 
-                Model::compute_cost_gn(kp);
-                if (std::abs(kp.cost - 0.5) > 1e-12) return 1;
-                if (std::abs(kp.q(0) - 2.0) > 1e-12) return 2;
-                if (std::abs(kp.Q(0,0) - 4.0) > 1e-12) return 3;
+                Model::eval_stage_values(iter, prob);
+                Model::eval_stage_linearization<double, 0>(iter, prob, lin);
+                if (std::abs(iter.cost - 0.5) > 1e-12) return 1;
+                if (std::abs(lin.q(0) - 2.0) > 1e-12) return 2;
+                if (std::abs(lin.Q(0,0) - 4.0) > 1e-12) return 3;
 
-                Model::compute_cost_exact(kp);
-                if (std::abs(kp.cost - 0.5) > 1e-12) return 4;
-                if (std::abs(kp.q(0) - 2.0) > 1e-12) return 5;
-                if (std::abs(kp.Q(0,0) - 4.0) > 1e-12) return 6;
+                Model::eval_stage_linearization<double, 1>(iter, prob, lin);
+                if (std::abs(lin.q(0) - 2.0) > 1e-12) return 5;
+                if (std::abs(lin.Q(0,0) - 4.0) > 1e-12) return 6;
                 return 0;
             }
             """,
@@ -202,16 +220,21 @@ def test_add_residual_accepts_parameter_reference():
 
             int main() {
                 using Model = minisolver::ParameterResidualReferenceModel;
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
-                kp.x(0) = 3.0;
-                kp.p(0) = 1.0; // x_ref
-                kp.p(1) = 5.0; // x_weight
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
+                iter.x(0) = 3.0;
+                prob.p(0) = 1.0; // x_ref
+                prob.p(1) = 5.0; // x_weight
 
-                Model::compute_cost_gn(kp);
-                if (std::abs(kp.cost - 10.0) > 1e-12) return 1;
-                if (std::abs(kp.q(0) - 10.0) > 1e-12) return 2;
-                if (std::abs(kp.Q(0,0) - 5.0) > 1e-12) return 3;
+                Model::eval_stage_values(iter, prob);
+                Model::eval_stage_linearization<double, 0>(iter, prob, lin);
+                if (std::abs(iter.cost - 10.0) > 1e-12) return 1;
+                if (std::abs(lin.q(0) - 10.0) > 1e-12) return 2;
+                if (std::abs(lin.Q(0,0) - 5.0) > 1e-12) return 3;
                 return 0;
             }
             """,
@@ -233,18 +256,23 @@ def test_sparse_generated_packets_zero_first_then_assign_nonzero():
         with open(f"{tmpdir}/sparsepacketmodel.h", "r", encoding="utf-8") as f:
             text = f.read()
 
-        require(text, "kp.C.setZero();")
-        require(text, "kp.D.setZero();")
-        require(text, "kp.Q.setZero();")
-        require(text, "kp.R.setZero();")
-        require(text, "kp.H.setZero();")
+        require(text, "ms_lin.C.setZero();")
+        require(text, "ms_lin.D.setZero();")
+        require(text, "ms_lin.Q.setZero();")
+        require(text, "ms_lin.R.setZero();")
+        require(text, "ms_lin.H.setZero();")
         require(text, "jac.Jx.setZero();")
         require(text, "jac.Ju.setZero();")
-        reject(text, "kp.C(0,0) = 0;")
-        reject(text, "kp.D(0,0) = 0;")
-        reject(text, "kp.Q(0,1) = 0;")
-        reject(text, "kp.R(0,0) = 0;")
-        reject(text, "kp.H(0,0) = 0;")
+        reject(text, "ms_lin.C(0,0) = 0;")
+        reject(text, "ms_lin.D(0,0) = 0;")
+        reject(text, "ms_lin.Q(0,1) = 0;")
+        reject(text, "ms_lin.R(0,0) = 0;")
+        reject(text, "ms_lin.H(0,0) = 0;")
+
+        values_body = text.split("static void eval_stage_values")[1]
+        values_body = values_body.split("static void eval_terminal_values")[0]
+        reject(values_body, "ms_lin")
+        reject(values_body, "StageLinearization")
 
         compile_and_run(
             tmpdir,
@@ -257,27 +285,29 @@ def test_sparse_generated_packets_zero_first_then_assign_nonzero():
 
             int main() {
                 using Model = minisolver::SparsePacketModel;
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
-                kp.x(0) = 0.25;
-                kp.x(1) = -0.5;
-                kp.u(0) = 0.1;
-                kp.u(1) = 0.2;
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
+                iter.x(0) = 0.25;
+                iter.x(1) = -0.5;
+                iter.u(0) = 0.1;
+                iter.u(1) = 0.2;
 
-                Model::compute_constraints(kp);
-                if (std::abs(kp.C(0,0) - 1.0) > 1e-12) return 1;
-                if (std::abs(kp.C(0,1)) > 1e-12) return 2;
-                if (std::abs(kp.D(1,1) - 1.0) > 1e-12) return 3;
-                if (std::abs(kp.D(1,0)) > 1e-12) return 4;
+                Model::eval_stage_linearization<double, 0>(iter, prob, lin);
+                if (std::abs(lin.C(0,0) - 1.0) > 1e-12) return 1;
+                if (std::abs(lin.C(0,1)) > 1e-12) return 2;
+                if (std::abs(lin.D(1,1) - 1.0) > 1e-12) return 3;
+                if (std::abs(lin.D(1,0)) > 1e-12) return 4;
+                if (std::abs(lin.Q(0,0) - 2.0) > 1e-12) return 5;
+                if (std::abs(lin.Q(0,1)) > 1e-12) return 6;
+                if (std::abs(lin.R(1,1) - 1.0) > 1e-12) return 7;
+                if (std::abs(lin.R(0,0)) > 1e-12) return 8;
+                if (std::abs(lin.H(0,0)) > 1e-12) return 9;
 
-                Model::compute_cost_gn(kp);
-                if (std::abs(kp.Q(0,0) - 2.0) > 1e-12) return 5;
-                if (std::abs(kp.Q(0,1)) > 1e-12) return 6;
-                if (std::abs(kp.R(1,1) - 1.0) > 1e-12) return 7;
-                if (std::abs(kp.R(0,0)) > 1e-12) return 8;
-                if (std::abs(kp.H(0,0)) > 1e-12) return 9;
-
-                auto jac = Model::jacobian_continuous(kp.x, kp.u, kp.p);
+                auto jac = Model::jacobian_continuous(iter.x, iter.u, prob.p);
                 if (std::abs(jac.Ju(0,0) - 1.0) > 1e-12) return 10;
                 if (std::abs(jac.Ju(0,1)) > 1e-12) return 11;
                 if (std::abs(jac.Jx(0,0)) > 1e-12) return 12;
@@ -301,19 +331,19 @@ def test_full_generated_packets_skip_clear():
         with open(f"{tmpdir}/fullpacketmodel.h", "r", encoding="utf-8") as f:
             text = f.read()
 
-        constraints_body = text.split("// --- 2. Compute QP/IPM Constraints")[1]
-        constraints_body = constraints_body.split("// --- 2.5 Compute True Constraints")[0]
-        cost_body = text.split("static void compute_cost_impl")[1]
-        cost_body = cost_body.split("// --- 3.5 Terminal Cost")[0]
+        values_body = text.split("static void eval_stage_values")[1]
+        values_body = values_body.split("static void eval_terminal_values")[0]
+        lin_body = text.split("static void eval_stage_linearization")[1]
+        lin_body = lin_body.split("static void eval_terminal_linearization")[0]
 
-        reject(constraints_body, "kp.g_val.setZero();")
-        require(constraints_body, "kp.C.setZero();")
-        require(constraints_body, "kp.D.setZero();")
-        reject(cost_body, "kp.q.setZero();")
-        reject(cost_body, "kp.r.setZero();")
-        require(cost_body, "kp.Q.setZero();")
-        require(cost_body, "kp.R.setZero();")
-        require(cost_body, "kp.H.setZero();")
+        reject(values_body, "ms_iter.g_unscaled.setZero();")
+        reject(lin_body, "ms_lin.q.setZero();")
+        reject(lin_body, "ms_lin.r.setZero();")
+        require(lin_body, "ms_lin.C.setZero();")
+        require(lin_body, "ms_lin.D.setZero();")
+        require(lin_body, "ms_lin.Q.setZero();")
+        require(lin_body, "ms_lin.R.setZero();")
+        require(lin_body, "ms_lin.H.setZero();")
 
         compile_and_run(
             tmpdir,
@@ -326,43 +356,46 @@ def test_full_generated_packets_skip_clear():
 
             int main() {
                 using Model = minisolver::FullPacketModel;
-                minisolver::KnotPoint<double, Model::NX, Model::NU, Model::NC, Model::NP> kp;
-                kp.set_zero();
-                kp.x(0) = 0.25;
-                kp.x(1) = -0.5;
-                kp.u(0) = 0.1;
-                kp.u(1) = 0.2;
+                minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
+                minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                iter.set_zero();
+                prob.set_zero();
+                lin.set_zero();
+                iter.x(0) = 0.25;
+                iter.x(1) = -0.5;
+                iter.u(0) = 0.1;
+                iter.u(1) = 0.2;
 
-                kp.g_val.fill(99.0);
-                kp.C.fill(99.0);
-                kp.D.fill(99.0);
-                Model::compute_constraints(kp);
-                if (std::abs(kp.g_val(0) - 1.25) > 1e-12) return 1;
-                if (std::abs(kp.g_val(1) - 1.6) > 1e-12) return 2;
-                if (std::abs(kp.C(0,0) - 1.0) > 1e-12) return 3;
-                if (std::abs(kp.C(0,1)) > 1e-12) return 4;
-                if (std::abs(kp.C(1,1) - 1.0) > 1e-12) return 5;
-                if (std::abs(kp.D(1,0) - 1.0) > 1e-12) return 6;
-                if (std::abs(kp.D(0,1)) > 1e-12) return 7;
+                iter.g_val.fill(99.0);
+                iter.g_true.fill(99.0);
+                iter.g_unscaled.fill(99.0);
+                Model::eval_stage_values(iter, prob);
+                if (std::abs(iter.g_val(0) - 1.25) > 1e-12) return 1;
+                if (std::abs(iter.g_val(1) - 1.6) > 1e-12) return 2;
+                if (std::abs(iter.g_true(0) - 1.25) > 1e-12) return 15;
+                if (std::abs(iter.g_true(1) - 1.6) > 1e-12) return 16;
 
-                kp.g_true.fill(99.0);
-                Model::compute_true_constraints(kp);
-                if (std::abs(kp.g_true(0) - 1.25) > 1e-12) return 15;
-                if (std::abs(kp.g_true(1) - 1.6) > 1e-12) return 16;
-
-                kp.q.fill(99.0);
-                kp.r.fill(99.0);
-                kp.Q.fill(99.0);
-                kp.R.fill(99.0);
-                kp.H.fill(99.0);
-                Model::compute_cost_exact(kp);
-                if (std::abs(kp.q(0) - 0.6) > 1e-12) return 8;
-                if (std::abs(kp.q(1) + 1.8) > 1e-12) return 9;
-                if (std::abs(kp.r(0) - 0.85) > 1e-12) return 10;
-                if (std::abs(kp.r(1) - 1.1) > 1e-12) return 11;
-                if (std::abs(kp.Q(0,1)) > 1e-12) return 12;
-                if (std::abs(kp.R(0,1)) > 1e-12) return 13;
-                if (std::abs(kp.H(1,0)) > 1e-12) return 14;
+                lin.C.fill(99.0);
+                lin.D.fill(99.0);
+                lin.q.fill(99.0);
+                lin.r.fill(99.0);
+                lin.Q.fill(99.0);
+                lin.R.fill(99.0);
+                lin.H.fill(99.0);
+                Model::eval_stage_linearization<double, 1>(iter, prob, lin);
+                if (std::abs(lin.C(0,0) - 1.0) > 1e-12) return 3;
+                if (std::abs(lin.C(0,1)) > 1e-12) return 4;
+                if (std::abs(lin.C(1,1) - 1.0) > 1e-12) return 5;
+                if (std::abs(lin.D(1,0) - 1.0) > 1e-12) return 6;
+                if (std::abs(lin.D(0,1)) > 1e-12) return 7;
+                if (std::abs(lin.q(0) - 0.6) > 1e-12) return 8;
+                if (std::abs(lin.q(1) + 1.8) > 1e-12) return 9;
+                if (std::abs(lin.r(0) - 0.85) > 1e-12) return 10;
+                if (std::abs(lin.r(1) - 1.1) > 1e-12) return 11;
+                if (std::abs(lin.Q(0,1)) > 1e-12) return 12;
+                if (std::abs(lin.R(0,1)) > 1e-12) return 13;
+                if (std::abs(lin.H(1,0)) > 1e-12) return 14;
                 return 0;
             }
             """,

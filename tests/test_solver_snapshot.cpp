@@ -291,10 +291,10 @@ struct L1SoftModel {
     static constexpr bool any_l2_constraints = false;
 
     template <typename T>
-    static void update_soft_constraint_weights(KnotPoint<T, NX, NU, NC, NP>& kp)
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
     {
-        kp.l1_weight(0) = T(soft_weight);
-        kp.l2_weight(0) = T(0);
+        prob.l1_weight(0) = T(soft_weight);
+        prob.l2_weight(0) = T(0);
     }
 
     template <typename T>
@@ -307,54 +307,68 @@ struct L1SoftModel {
     }
 
     template <typename T>
-    static void compute_dynamics(
-        KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType /*type*/, double dt)
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        const T x = kp.x(0);
-        const T u = kp.u(0);
-        kp.f_resid(0) = x + u * dt;
-        kp.A(0, 0) = 1.0;
-        kp.B(0, 0) = dt;
-    }
-
-    template <typename T> static void compute_constraints(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
+        const T diff = iter.x(0) - T(10.0);
+        iter.cost_unscaled = diff * diff + T(1e-4) * iter.u(0) * iter.u(0);
+        iter.cost = iter.cost_unscaled;
         // x <= 5  ->  g = x - 5 <= 0
-        kp.g_val(0) = kp.x(0) - 5.0;
-        kp.C(0, 0) = 1.0;
-        kp.D(0, 0) = 0.0;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
     }
 
-    template <typename T> static void compute_cost_impl(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        const T diff = kp.x(0) - 10.0;
-        kp.cost = diff * diff + 1e-4 * kp.u(0) * kp.u(0);
-
-        kp.q(0) = 2 * diff;
-        kp.r(0) = 2e-4 * kp.u(0);
-        kp.Q(0, 0) = 2.0;
-        kp.R(0, 0) = 2e-4;
-        kp.H.setZero();
-    }
-
-    template <typename T> static void compute_cost_gn(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_impl(kp);
-    }
-    template <typename T> static void compute_cost_exact(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_impl(kp);
-    }
-    template <typename T> static void compute_cost(KnotPoint<T, NX, NU, NC, NP>& kp)
-    {
-        compute_cost_impl(kp);
-    }
     template <typename T>
-    static void compute(KnotPoint<T, NX, NU, NC, NP>& kp, IntegratorType type, double dt)
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
     {
-        compute_dynamics(kp, type, dt);
-        compute_constraints(kp);
-        compute_cost(kp);
+        const T diff = iter.x(0) - T(10.0);
+        iter.cost_unscaled = diff * diff;
+        iter.cost = iter.cost_unscaled;
+        iter.g_unscaled(0) = iter.x(0) - T(5.0);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A(0, 0) = T(1.0);
+        lin.B(0, 0) = T(dt);
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T diff = iter.x(0) - T(10.0);
+        lin.q(0) = T(2.0) * diff;
+        lin.r(0) = T(2e-4) * iter.u(0);
+        lin.Q(0, 0) = T(2.0);
+        lin.R(0, 0) = T(2e-4);
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D(0, 0) = T(0.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T diff = iter.x(0) - T(10.0);
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q(0) = T(2.0) * diff;
+        lin.r.setZero();
+        lin.Q(0, 0) = T(2.0);
+        lin.R.setZero();
+        lin.H.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.D.setZero();
     }
 };
 
