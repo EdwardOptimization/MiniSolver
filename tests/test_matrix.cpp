@@ -1,6 +1,7 @@
 #include "minisolver/matrix/matrix_defs.h"
 #include <cmath>
 #include <gtest/gtest.h>
+#include <limits>
 
 using namespace minisolver;
 
@@ -82,4 +83,46 @@ TEST(MatrixTest, MatOpsDotPromotesFloatOperandsBeforeMultiply)
 
     EXPECT_TRUE(MatOps::is_finite_scalar(result));
     EXPECT_GT(result, 1e39);
+}
+
+TEST(MatrixTest, MatOpsSymmetrizeProducesExactSymmetricAverageWithoutSelfAliasing)
+{
+    MSMat<double, 3, 3> m;
+    m(0, 0) = 2.0;
+    m(0, 1) = 10.0;
+    m(0, 2) = -4.0;
+    m(1, 0) = 2.0;
+    m(1, 1) = 5.0;
+    m(1, 2) = 9.0;
+    m(2, 0) = 8.0;
+    m(2, 1) = 1.0;
+    m(2, 2) = -3.0;
+
+    MatOps::symmetrize(m);
+
+    EXPECT_DOUBLE_EQ(m(0, 0), 2.0);
+    EXPECT_DOUBLE_EQ(m(1, 1), 5.0);
+    EXPECT_DOUBLE_EQ(m(2, 2), -3.0);
+
+    EXPECT_DOUBLE_EQ(m(0, 1), 6.0);
+    EXPECT_DOUBLE_EQ(m(1, 0), 6.0);
+    EXPECT_DOUBLE_EQ(m(0, 2), 2.0);
+    EXPECT_DOUBLE_EQ(m(2, 0), 2.0);
+    EXPECT_DOUBLE_EQ(m(1, 2), 5.0);
+    EXPECT_DOUBLE_EQ(m(2, 1), 5.0);
+}
+
+TEST(MatrixTest, MatOpsNormInfPropagatesNonFiniteEntries)
+{
+    MSVec<double, 3> v_nan;
+    v_nan(0) = 1.0;
+    v_nan(1) = std::numeric_limits<double>::quiet_NaN();
+    v_nan(2) = 2.0;
+    EXPECT_FALSE(MatOps::is_finite_scalar(MatOps::norm_inf(v_nan)));
+
+    MSVec<double, 3> v_inf;
+    v_inf(0) = 1.0;
+    v_inf(1) = -std::numeric_limits<double>::infinity();
+    v_inf(2) = 2.0;
+    EXPECT_FALSE(MatOps::is_finite_scalar(MatOps::norm_inf(v_inf)));
 }

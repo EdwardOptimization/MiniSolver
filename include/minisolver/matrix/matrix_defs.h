@@ -110,7 +110,19 @@ struct MatOps {
     // Infinity Norm
     template <typename Derived> inline static double norm_inf(const Eigen::MatrixBase<Derived>& m)
     {
-        return m.template lpNorm<Eigen::Infinity>();
+        double max_val = 0.0;
+        for (Eigen::Index i = 0; i < m.rows(); ++i) {
+            for (Eigen::Index j = 0; j < m.cols(); ++j) {
+                const double value = std::abs(static_cast<double>(m(i, j)));
+                if (!is_finite_scalar(value)) {
+                    return std::numeric_limits<double>::infinity();
+                }
+                if (value > max_val) {
+                    max_val = value;
+                }
+            }
+        }
+        return max_val;
     }
 
     // Dot Product
@@ -170,7 +182,14 @@ struct MatOps {
     // Symmetrize: m = 0.5 * (m + m^T)
     template <typename Derived> inline static void symmetrize(Eigen::MatrixBase<Derived>& m)
     {
-        m = 0.5 * (m + m.transpose());
+        for (Eigen::Index i = 0; i + 1 < m.rows(); ++i) {
+            for (Eigen::Index j = i + 1; j < m.cols(); ++j) {
+                const typename Derived::Scalar val
+                    = (m(i, j) + m(j, i)) * typename Derived::Scalar(0.5);
+                m(i, j) = val;
+                m(j, i) = val;
+            }
+        }
     }
 
     // In-place Cholesky Solve wrapper

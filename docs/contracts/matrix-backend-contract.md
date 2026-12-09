@@ -46,8 +46,8 @@ kernel performance-sensitive policy.
 | `MAT-001` | CMake inspection, custom-backend full `ctest` evidence in `docs/testing/contract-rollout-completion-audit.md` | `covered` |
 | `MAT-002` | CMake inspection, Eigen default full `ctest` evidence in `docs/testing/contract-rollout-completion-audit.md` | `covered` |
 | `MAT-003` | `tests/test_matrix.cpp`, `tests/test_mini_matrix.cpp`, full Eigen/custom `ctest` | `covered` |
-| `MAT-004` | `tests/test_mini_matrix.cpp`, full custom build, `docs/testing/contract-rollout-completion-audit.md` | `covered` |
-| `MAT-005` | `tests/test_mini_matrix.cpp::MiniMatrixTest.Kernel_HasNanAndAllFiniteBoundaryCases`, `tests/test_mini_matrix.cpp::MiniMatrixTest.NormInfPreservesNonFiniteEvidence`, `docs/adr/0003-minisolver-matrix-kernels.md` | `covered` |
+| `MAT-004` | `tests/test_matrix.cpp::MatrixTest.MatOpsSymmetrizeProducesExactSymmetricAverageWithoutSelfAliasing`, `tests/test_mini_matrix.cpp`, full custom build, `docs/testing/contract-rollout-completion-audit.md` | `covered` |
+| `MAT-005` | `tests/test_matrix.cpp::MatrixTest.MatOpsNormInfPropagatesNonFiniteEntries`, `tests/test_mini_matrix.cpp::MiniMatrixTest.Kernel_HasNanAndAllFiniteBoundaryCases`, `tests/test_mini_matrix.cpp::MiniMatrixTest.NormInfPreservesNonFiniteEvidence`, `docs/adr/0003-minisolver-matrix-kernels.md` | `covered` |
 | `MAT-006` | `docs/matrix/matrix-policy-guide.md`, `docs/matrix/matrix-kernel-benchmark-notes.md`, matrix kernel tests | `covered` |
 
 ## Open Gaps
