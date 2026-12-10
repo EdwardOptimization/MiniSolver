@@ -15,8 +15,8 @@ struct InnerDcolNorm2Model {
     static const int NX=1;
     static const int NU=5;
     static const int NC=10;
-    static const int NC_BOX=0;
-    static const int NC_GEN=10;
+    static const int NC_BOX=1;
+    static const int NC_GEN=9;
     static const int NP=6;
 
     static constexpr std::uint64_t model_fingerprint = 0x8a4b2c24ae90cd87ull;
@@ -37,7 +37,7 @@ struct InnerDcolNorm2Model {
         ConstraintRowMeta{ConstraintRowKind::GENERAL, 6, 0.0},
         ConstraintRowMeta{ConstraintRowKind::GENERAL, 7, 0.0},
         ConstraintRowMeta{ConstraintRowKind::GENERAL, 8, 0.0},
-        ConstraintRowMeta{ConstraintRowKind::GENERAL, 9, 0.0}
+        ConstraintRowMeta{ConstraintRowKind::BOX_CONTROL, 4, -1.0}
     }};
 
 
@@ -410,7 +410,6 @@ struct InnerDcolNorm2Model {
         ms_lin.D(8,2) = -tmp_l10*tmp_l8;
         ms_lin.D(8,3) = -tmp_l10*tmp_l9;
         ms_lin.D(8,4) = -1.0;
-        ms_lin.D(9,4) = -1;
 
         // Clear Hessian packets; nonzero entries are assigned below.
         ms_lin.Q.setZero();

@@ -964,7 +964,7 @@ class OptimalControlModel:
 
         for i in range(nc):
             classified = None
-            if i not in special_indices and self.constraint_include_terminal[i]:
+            if i not in special_indices:
                 nonzeros = []
                 for j in range(nx):
                     val = sp.simplify(C_full[i, j])
@@ -976,7 +976,10 @@ class OptimalControlModel:
                         nonzeros.append(("BOX_CONTROL", j, val))
                 if len(nonzeros) == 1:
                     kind, var_idx, deriv_expr = nonzeros[0]
-                    if len(deriv_expr.free_symbols) == 0:
+                    terminal_compatible = (
+                        self.constraint_include_terminal[i] or kind == "BOX_CONTROL"
+                    )
+                    if terminal_compatible and len(deriv_expr.free_symbols) == 0:
                         coeff_val = float(sp.N(deriv_expr))
                         if math.isfinite(coeff_val) and coeff_val != 0.0:
                             classified = {

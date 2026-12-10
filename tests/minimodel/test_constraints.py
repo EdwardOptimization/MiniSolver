@@ -602,8 +602,9 @@ def test_box_bound_extraction_metadata_and_shrunk_jacobians():
     mixed.subject_to(mx0 + mx1 <= 4.0)                        # row 1: GENERAL (gen 0)
     mixed.subject_to(mu0 >= -1.5)                             # row 2: BOX_CONTROL
     mixed.subject_to(p_gain * mu0 <= 2.0)                     # row 3: GENERAL (gen 1, non-const deriv)
-    mixed.subject_to(mx1 <= 2.0, include_terminal=False)      # row 4: GENERAL (gen 2, stage-only)
+    mixed.subject_to(mx1 <= 2.0, include_terminal=False)      # row 4: GENERAL (gen 2, stage-only state)
     mixed.subject_to(mx0**2 + mx1**2 <= 9.0)                  # row 5: GENERAL (gen 3, nonlinear)
+    mixed.subject_to(mu0 <= 1.2, include_terminal=False)      # row 6: BOX_CONTROL (stage-only control)
     mixed.minimize(mx0**2 + mx1**2 + mu0**2)
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -637,8 +638,8 @@ def test_box_bound_extraction_metadata_and_shrunk_jacobians():
                 static_assert(BoxLin::NC_BOX == 4);
 
                 using MixedModel = minisolver::MixedBoxGeneralCodegenModel;
-                static_assert(MixedModel::NC == 6);
-                static_assert(MixedModel::NC_BOX == 2);
+                static_assert(MixedModel::NC == 7);
+                static_assert(MixedModel::NC_BOX == 3);
                 static_assert(MixedModel::NC_GEN == 4);
                 static_assert(MixedModel::constraint_row_meta[0].kind
                     == minisolver::ConstraintRowKind::BOX_STATE);
@@ -656,6 +657,9 @@ def test_box_bound_extraction_metadata_and_shrunk_jacobians():
                 static_assert(MixedModel::constraint_row_meta[5].kind
                     == minisolver::ConstraintRowKind::GENERAL);
                 static_assert(MixedModel::constraint_row_meta[5].index == 3);
+                static_assert(MixedModel::constraint_row_meta[6].kind
+                    == minisolver::ConstraintRowKind::BOX_CONTROL);
+                static_assert(MixedModel::constraint_row_meta[6].index == 0);
 
                 minisolver::StageIterate<double, MixedModel::NX, MixedModel::NU, MixedModel::NC> iter;
                 minisolver::StageProblemData<double, MixedModel::NC, MixedModel::NP> prob;

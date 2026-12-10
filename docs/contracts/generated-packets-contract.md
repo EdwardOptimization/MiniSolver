@@ -31,7 +31,7 @@ ownership, including clear vs full-overwrite rules.
 | `CODEGEN-023` | L1 and L2 soft weight updates may be emitted separately when that avoids redundant zero/reset work. | `covered` |
 | `CODEGEN-024` | Generated terminal packets must not rely on terminal control values unless explicitly projected. | `covered` |
 | `CODEGEN-025` | Generated fused Riccati packets must be guarded by integrator compatibility metadata. | `covered` |
-| `CODEGEN-026` | Single-variable constant-derivative stage inequalities with `include_terminal=True` are classified at codegen time into `ConstraintRowMeta` (`BOX_STATE` / `BOX_CONTROL`), shrinking `StageLinearization::C` and `D` to `NC_GEN` general rows while preserving `NC` user row indexing. | `covered` |
+| `CODEGEN-026` | Single-variable constant-derivative inequalities (`BOX_STATE` with `include_terminal=True`, and `BOX_CONTROL` regardless of `include_terminal`) are classified at codegen time into `ConstraintRowMeta`, shrinking `StageLinearization::C` and `D` to `NC_GEN` general rows while preserving `NC` user row indexing. | `covered` |
 
 ## Inputs And Outputs
 

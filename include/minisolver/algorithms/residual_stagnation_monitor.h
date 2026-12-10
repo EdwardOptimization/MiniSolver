@@ -144,6 +144,10 @@ public:
         }
 
         if (residual_improved || objective_improved) {
+            // Lexicographic potential (best_cost_, best_norm_): re-anchor best_norm_ whenever
+            // best_cost_ reaches a new all-time low so subsequent theta-type defect-closing steps
+            // from an f-type curvature bulge are recognized as primal progress; once best_cost_
+            // stops decreasing, best_norm_ decreases strictly monotonically.
             best_norm_ = progress_norm;
             has_best_norm_ = true;
             stagnation_count_ = 0;
