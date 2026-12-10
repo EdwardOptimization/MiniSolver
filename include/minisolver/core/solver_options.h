@@ -223,9 +223,12 @@ struct SolverConfig {
     // Residual progress monitor. When enabled, the solver can exit with
     // RESIDUAL_STAGNATION instead of spending the full iteration budget on
     // residuals that no longer improve. Before loose primal feasibility, the
-    // monitor tracks primal progress only; after that it tracks normalized KKT
-    // residual cleanup. Model-update callbacks disable this monitor because
-    // residuals from different callback-updated problems may not be comparable.
+    // monitor accepts either primal feasibility progress or guarded-line-search
+    // (FILTER / MERIT) accepted penalized-objective descent (stage cost plus L1/L2
+    // soft violation penalties) within a bounded primal envelope; after that it
+    // tracks normalized KKT residual cleanup. Model-update callbacks disable this
+    // monitor because residuals from different callback-updated problems may not
+    // be comparable.
     bool enable_residual_stagnation_detection = true;
     int residual_stagnation_min_iters = 8;
     int residual_stagnation_window = 5;

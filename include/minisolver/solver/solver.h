@@ -1005,6 +1005,39 @@ private:
         return total_cost;
     }
 
+    double compute_penalized_objective_cost_(const TrajArray& traj) const
+    {
+        double total_cost = compute_objective_cost_(traj);
+        if constexpr (detail::model_may_have_l1_constraints<Model>()
+            || detail::model_may_have_l2_constraints<Model>()) {
+            double scaled_soft_penalty = 0.0;
+            for (int k = 0; k <= N; ++k) {
+                const auto& iter = traj[k];
+                const auto& prob = problem_[k];
+                for (int i = 0; i < NC; ++i) {
+                    if (detail::hard_constraint_row<Model>(i)) {
+                        continue;
+                    }
+                    const double g_scaled = detail::true_constraint_value<Model>(iter, i);
+                    if (!std::isfinite(g_scaled)) {
+                        return g_scaled;
+                    }
+                    if (!(g_scaled > 0.0)) {
+                        continue;
+                    }
+                    if (detail::constraint_has_l1<Model>(i) && prob.l1_weight(i) > 0.0) {
+                        scaled_soft_penalty += prob.l1_weight(i) * g_scaled;
+                    }
+                    if (detail::constraint_has_l2<Model>(i) && prob.l2_weight(i) > 0.0) {
+                        scaled_soft_penalty += 0.5 * prob.l2_weight(i) * g_scaled * g_scaled;
+                    }
+                }
+            }
+            total_cost += raw_objective_quantity_(scaled_soft_penalty);
+        }
+        return total_cost;
+    }
+
     bool should_stop_for_cost_stagnation_(
         double current_cost, double last_cost, double last_mu) const
     {
@@ -1988,13 +2021,22 @@ private:
             config.tol_dual,
             config.tol_mu,
             config.feasible_tol_scale,
+            config.line_search_type != LineSearchType::NONE,
         };
+        const double last_accepted_alpha
+            = (config.line_search_type != LineSearchType::NONE && context_.solve.current_iter > 1
+                  && !context_.globalization.recovered)
+            ? context_.globalization.accepted_alpha
+            : 0.0;
         const detail::ResidualStagnationSample sample {
             residuals.max_unscaled_primal_inf,
             raw_objective_quantity_(max_dual_inf),
             raw_objective_quantity_(residuals.max_complementarity_gap),
             raw_barrier_mu_(context_.solve.mu),
             context_.solve.current_iter,
+            compute_penalized_objective_cost_(trajectory.active()),
+            last_accepted_alpha,
+            true,
         };
         const detail::ResidualStagnationResult monitor_result
             = context_.termination.residual_stagnation_monitor.update(sample, monitor_config);

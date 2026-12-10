@@ -206,3 +206,28 @@ Hessian checks.
 
 Evidence: `31473d5 fix: reject negative curvature in Riccati fallback`,
 `RIC-009`, and the corresponding Riccati/status regressions.
+
+### OD-012: Closed-Loop Riccati Feedback Rollout In IPM Globalization Or Postsolve
+
+Proposal: Add an iLQR/DDP-style closed-loop Riccati feedback rollout mode
+(`u_k = u_bar_k + alpha * du_k + K_k * ((x_k - x_bar_k) - alpha * dx_k)`) inside
+line search or as an automatic postsolve dynamics-closure pass (Issue #2B).
+
+Category: algorithm-convention
+
+Decision: reject
+
+Reason: Real-time MPC/RTI controllers actuate `u_0` (with exact measured `x_0`)
+and rely on keeping multiple-shooting stage states across ticks for contraction.
+For full-horizon trajectory planning, rolling out an unconverged iterate with
+the local unconstrained barrier gain `K_k` masks non-convergence by zeroing
+dynamics defects at the risk of pushing states or controls through hard obstacle
+or box bounds. Inside primal-dual IPM line search, nonlinear state rollout
+invalidates linearized slack/dual steps `(ds, dlam)`, directional derivatives
+`dphi(0)`, and `alpha -> 0+` continuity when initial defects are non-zero. The
+observed mid-solve defect tail was caused by false `RESIDUAL_STAGNATION` aborts
+during active objective descent (Issue #2A), which is fixed directly in
+`ResidualStagnationMonitor`.
+
+Evidence: `tests/test_termination.cpp::TerminationTest.NonlinearSteeringUnwindDoesNotFalseAbortOnResidualStagnation`,
+`TERM-007`, and `SolverConfig::enable_line_search_rollout` boundary notes.

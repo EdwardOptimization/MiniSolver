@@ -265,8 +265,12 @@ Implemented:
   comparisons unreliable.
 - Residual stagnation is evaluated on the current accepted iterate after fresh
   same-iterate primal/dual residuals are available and before applying another
-  trial step. It is a current-iterate progress monitor, not a post-step progress
-  test.
+  trial step. Before loose primal feasibility, it accepts either primal residual
+  descent or guarded-line-search (`FILTER` / `MERIT`) accepted outer
+  penalized-objective descent (stage cost plus active L1/L2 soft violation
+  penalties) within a bounded primal envelope so trajectory-unwinding and
+  soft-avoidance steps are not falsely aborted. It is a current-iterate
+  progress monitor, not a post-step progress test.
 - Loop-exit decisions are centralized into one `LoopExitDecision` after each
   iteration. `run_solve_loop_()` now remains orchestration code: execute one
   iteration, ask for the loop-exit decision, commit the decision, then let

@@ -155,6 +155,347 @@ ApiStatus no_op_bug_model_callback(MiniSolver<BugTestModel, 10>& /*solver*/, voi
     return ApiStatus::OK;
 }
 
+struct NonlinearSteeringUnwindModel {
+    static const int NX = 5;
+    static const int NU = 2;
+    static const int NC = 4;
+    static const int NP = 0;
+
+    static constexpr double kWheelbase = 2.8;
+    static constexpr double kVRef = 10.0;
+    static constexpr double kDtRef = 0.1;
+
+    static constexpr std::array<const char*, NX> state_names = { "px", "py", "psi", "delta", "v" };
+    static constexpr std::array<const char*, NU> control_names = { "ddelta", "a" };
+    static constexpr std::array<const char*, NP> param_names = {};
+
+    template <typename T>
+    static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
+        const MSVec<T, NP>& /*p*/, double dt, IntegratorType /*type*/)
+    {
+        MSVec<T, NX> xn;
+        xn(0) = x(0) + dt * x(4) * std::cos(x(2));
+        xn(1) = x(1) + dt * x(4) * std::sin(x(2));
+        xn(2) = x(2) + dt * (x(4) / T(kWheelbase)) * std::tan(x(3));
+        xn(3) = x(3) + dt * u(0);
+        xn(4) = x(4) + dt * u(1);
+        return xn;
+    }
+
+    template <typename T>
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
+    {
+        const T py = iter.x(1);
+        const T psi = iter.x(2);
+        const T delta = iter.x(3);
+        const T dv = iter.x(4) - T(kVRef);
+        const T ddelta = iter.u(0);
+        const T a = iter.u(1);
+        iter.cost_unscaled = T(0.1)
+            * (T(20.0) * py * py + T(15.0) * psi * psi + T(2.0) * delta * delta + T(2.0) * dv * dv
+                + T(5.0) * ddelta * ddelta + T(0.5) * a * a);
+        iter.cost = iter.cost_unscaled;
+
+        iter.g_unscaled(0) = delta - T(0.55);
+        iter.g_unscaled(1) = -delta - T(0.55);
+        iter.g_unscaled(2) = ddelta - T(0.8);
+        iter.g_unscaled(3) = -ddelta - T(0.8);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+    }
+
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
+    {
+        const T py = iter.x(1);
+        const T psi = iter.x(2);
+        const T delta = iter.x(3);
+        const T dv = iter.x(4) - T(kVRef);
+        iter.cost_unscaled = T(0.1)
+            * (T(20.0) * py * py + T(15.0) * psi * psi + T(2.0) * delta * delta + T(2.0) * dv * dv);
+        iter.cost = iter.cost_unscaled;
+
+        iter.g_unscaled(0) = delta - T(0.55);
+        iter.g_unscaled(1) = -delta - T(0.55);
+        iter.g_unscaled(2) = T(-0.8);
+        iter.g_unscaled(3) = T(-0.8);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T psi = iter.x(2);
+        const T delta = iter.x(3);
+        const T v = iter.x(4);
+        const T c = std::cos(psi);
+        const T s = std::sin(psi);
+        const T cd = std::cos(delta);
+        const T sec2 = T(1.0) / (cd * cd);
+
+        lin.A.setIdentity();
+        lin.A(0, 2) = -dt * v * s;
+        lin.A(0, 4) = dt * c;
+        lin.A(1, 2) = dt * v * c;
+        lin.A(1, 4) = dt * s;
+        lin.A(2, 3) = dt * (v / T(kWheelbase)) * sec2;
+        lin.A(2, 4) = dt * std::tan(delta) / T(kWheelbase);
+
+        lin.B.setZero();
+        lin.B(3, 0) = dt;
+        lin.B(4, 1) = dt;
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q.setZero();
+        lin.q(1) = T(4.0) * iter.x(1);
+        lin.q(2) = T(3.0) * iter.x(2);
+        lin.q(3) = T(0.4) * iter.x(3);
+        lin.q(4) = T(0.4) * (iter.x(4) - T(kVRef));
+
+        lin.r(0) = T(1.0) * iter.u(0);
+        lin.r(1) = T(0.1) * iter.u(1);
+
+        lin.Q.setZero();
+        lin.Q(1, 1) = T(4.0);
+        lin.Q(2, 2) = T(3.0);
+        lin.Q(3, 3) = T(0.4);
+        lin.Q(4, 4) = T(0.4);
+
+        lin.R.setZero();
+        lin.R(0, 0) = T(1.0);
+        lin.R(1, 1) = T(0.1);
+        lin.H.setZero();
+
+        lin.C.setZero();
+        lin.C(0, 3) = T(1.0);
+        lin.C(1, 3) = T(-1.0);
+        lin.D.setZero();
+        lin.D(2, 0) = T(1.0);
+        lin.D(3, 0) = T(-1.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q.setZero();
+        lin.q(1) = T(4.0) * iter.x(1);
+        lin.q(2) = T(3.0) * iter.x(2);
+        lin.q(3) = T(0.4) * iter.x(3);
+        lin.q(4) = T(0.4) * (iter.x(4) - T(kVRef));
+        lin.r.setZero();
+
+        lin.Q.setZero();
+        lin.Q(1, 1) = T(4.0);
+        lin.Q(2, 2) = T(3.0);
+        lin.Q(3, 3) = T(0.4);
+        lin.Q(4, 4) = T(0.4);
+        lin.R.setZero();
+        lin.H.setZero();
+
+        lin.C.setZero();
+        lin.C(0, 3) = T(1.0);
+        lin.C(1, 3) = T(-1.0);
+        lin.D.setZero();
+    }
+};
+
+// Same nonlinear steering kinematics as NonlinearSteeringUnwindModel, except stage cost measures
+// pure control/cruise comfort (minimum 0 at the initial u = 0, v = v0 rollout) while lateral and
+// heading corridor recovery (|py| <= 0, |psi| <= 0) is formulated via L1/L2 soft constraints.
+// Bare cost_unscaled starts at 0 and strictly rises during unwinding, while the outer penalized
+// NLP objective (cost_unscaled + L1/L2 soft violation penalties) strictly descends.
+struct SoftCorridorSteeringUnwindModel {
+    static const int NX = 5;
+    static const int NU = 2;
+    static const int NC = 8;
+    static const int NP = 0;
+
+    static constexpr double kWheelbase = 2.8;
+    static constexpr double kVRef = 10.0;
+
+    static constexpr std::array<const char*, NX> state_names = { "px", "py", "psi", "delta", "v" };
+    static constexpr std::array<const char*, NU> control_names = { "ddelta", "a" };
+    static constexpr std::array<const char*, NP> param_names = {};
+    static constexpr std::array<bool, NC> constraint_has_l1
+        = { false, false, false, false, true, true, false, false };
+    static constexpr std::array<bool, NC> constraint_has_l2
+        = { false, false, false, false, true, true, true, true };
+    static constexpr bool any_l1_constraints = true;
+    static constexpr bool any_l2_constraints = true;
+
+    template <typename T>
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
+    {
+        prob.l1_weight.setZero();
+        prob.l2_weight.setZero();
+        prob.l1_weight(4) = T(0.2);
+        prob.l2_weight(4) = T(4.0);
+        prob.l1_weight(5) = T(0.2);
+        prob.l2_weight(5) = T(4.0);
+        prob.l2_weight(6) = T(3.0);
+        prob.l2_weight(7) = T(3.0);
+    }
+
+    template <typename T>
+    static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
+        const MSVec<T, NP>& p, double dt, IntegratorType type)
+    {
+        return NonlinearSteeringUnwindModel::integrate(x, u, p, dt, type);
+    }
+
+    template <typename T>
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
+    {
+        const T psi = iter.x(2);
+        const T delta = iter.x(3);
+        const T dv = iter.x(4) - T(kVRef);
+        const T u_ddelta = iter.u(0);
+        const T a = iter.u(1);
+        iter.cost_unscaled = T(0.1)
+            * (T(0.1) * psi * psi + T(2.0) * delta * delta + T(2.0) * dv * dv
+                + T(5.0) * u_ddelta * u_ddelta + T(0.5) * a * a);
+        iter.cost = iter.cost_unscaled;
+
+        iter.g_unscaled(0) = iter.x(3) - T(0.55);
+        iter.g_unscaled(1) = -iter.x(3) - T(0.55);
+        iter.g_unscaled(2) = iter.u(0) - T(0.8);
+        iter.g_unscaled(3) = -iter.u(0) - T(0.8);
+        iter.g_unscaled(4) = iter.x(1) - T(0.05);
+        iter.g_unscaled(5) = -iter.x(1) - T(0.05);
+        iter.g_unscaled(6) = iter.x(2) - T(0.03);
+        iter.g_unscaled(7) = -iter.x(2) - T(0.03);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+    }
+
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& /*prob*/)
+    {
+        const T psi = iter.x(2);
+        const T delta = iter.x(3);
+        const T dv = iter.x(4) - T(kVRef);
+        iter.cost_unscaled
+            = T(0.1) * (T(0.1) * psi * psi + T(2.0) * delta * delta + T(2.0) * dv * dv);
+        iter.cost = iter.cost_unscaled;
+
+        iter.g_unscaled(0) = iter.x(3) - T(0.55);
+        iter.g_unscaled(1) = -iter.x(3) - T(0.55);
+        iter.g_unscaled(2) = T(-0.8);
+        iter.g_unscaled(3) = T(-0.8);
+        iter.g_unscaled(4) = iter.x(1) - T(0.05);
+        iter.g_unscaled(5) = -iter.x(1) - T(0.05);
+        iter.g_unscaled(6) = iter.x(2) - T(0.03);
+        iter.g_unscaled(7) = -iter.x(2) - T(0.03);
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
+    }
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        const T psi = iter.x(2);
+        const T delta = iter.x(3);
+        const T v = iter.x(4);
+        const T c = std::cos(psi);
+        const T s = std::sin(psi);
+        const T cd = std::cos(delta);
+        const T sec2 = T(1.0) / (cd * cd);
+
+        lin.A.setIdentity();
+        lin.A(0, 2) = -dt * v * s;
+        lin.A(0, 4) = dt * c;
+        lin.A(1, 2) = dt * v * c;
+        lin.A(1, 4) = dt * s;
+        lin.A(2, 3) = dt * (v / T(kWheelbase)) * sec2;
+        lin.A(2, 4) = dt * std::tan(delta) / T(kWheelbase);
+
+        lin.B.setZero();
+        lin.B(3, 0) = dt;
+        lin.B(4, 1) = dt;
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.q.setZero();
+        lin.q(2) = T(0.02) * iter.x(2);
+        lin.q(3) = T(0.4) * iter.x(3);
+        lin.q(4) = T(0.4) * (iter.x(4) - T(kVRef));
+
+        lin.r(0) = T(1.0) * iter.u(0);
+        lin.r(1) = T(0.1) * iter.u(1);
+
+        lin.Q.setZero();
+        lin.Q(2, 2) = T(0.02);
+        lin.Q(3, 3) = T(0.4);
+        lin.Q(4, 4) = T(0.4);
+
+        lin.R.setZero();
+        lin.R(0, 0) = T(1.0);
+        lin.R(1, 1) = T(0.1);
+        lin.H.setZero();
+
+        lin.C.setZero();
+        lin.C(0, 3) = T(1.0);
+        lin.C(1, 3) = T(-1.0);
+        lin.C(4, 1) = T(1.0);
+        lin.C(5, 1) = T(-1.0);
+        lin.C(6, 2) = T(1.0);
+        lin.C(7, 2) = T(-1.0);
+        lin.D.setZero();
+        lin.D(2, 0) = T(1.0);
+        lin.D(3, 0) = T(-1.0);
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        lin.q.setZero();
+        lin.q(2) = T(0.02) * iter.x(2);
+        lin.q(3) = T(0.4) * iter.x(3);
+        lin.q(4) = T(0.4) * (iter.x(4) - T(kVRef));
+        lin.r.setZero();
+
+        lin.Q.setZero();
+        lin.Q(2, 2) = T(0.02);
+        lin.Q(3, 3) = T(0.4);
+        lin.Q(4, 4) = T(0.4);
+        lin.R.setZero();
+        lin.H.setZero();
+
+        lin.C.setZero();
+        lin.C(0, 3) = T(1.0);
+        lin.C(1, 3) = T(-1.0);
+        lin.C(4, 1) = T(1.0);
+        lin.C(5, 1) = T(-1.0);
+        lin.C(6, 2) = T(1.0);
+        lin.C(7, 2) = T(-1.0);
+        lin.D.setZero();
+    }
+};
+
 } // namespace
 
 TEST(TerminationTest, TinyStepStagnationDoesNotClaimStrictOptimality)
@@ -381,6 +722,108 @@ TEST(TerminationTest, ResidualStagnationMonitorSkipsCallbacksAndFixedIteration)
     config.callback_installed = false;
     config.fixed_iteration_profile = true;
     EXPECT_EQ(monitor.update(sample, config).status, SolverStatus::UNSOLVED);
+}
+
+TEST(TerminationTest, ResidualStagnationMonitorAllowsAcceptedObjectiveDescentWithinPrimalEnvelope)
+{
+    detail::ResidualStagnationMonitor monitor;
+    const detail::ResidualStagnationConfigView config {
+        true,
+        false,
+        false,
+        0,
+        3,
+        1e-3,
+        1e-9,
+        1e-4,
+        1e-4,
+        1e-5,
+        10.0,
+    };
+
+    // Enter infeasible mode (primal_inf = 0.04 > feasible_bound = 1e-3).
+    EXPECT_EQ(monitor.update({ 0.04, 100.0, 1e-2, 1e-2, 1, 2500.0, 0.0, true }, config).status,
+        SolverStatus::UNSOLVED);
+
+    // Four accepted Filter-style objective-reducing steps where primal_inf bulges above 0.04.
+    const std::array<double, 4> bulging_primal = { 0.061, 0.068, 0.069, 0.064 };
+    const std::array<double, 4> falling_cost = { 1750.0, 1240.0, 815.0, 475.0 };
+    for (int i = 0; i < 4; ++i) {
+        const auto res
+            = monitor.update({ bulging_primal[static_cast<std::size_t>(i)], 80.0, 1e-2, 1e-2, i + 2,
+                                 falling_cost[static_cast<std::size_t>(i)], 0.18, true },
+                config);
+        EXPECT_EQ(res.status, SolverStatus::UNSOLVED);
+        EXPECT_EQ(monitor.stagnation_count(), 0);
+    }
+
+    // Subsequent primal cleanup from 0.064 -> 0.052 with flat cost must also count as progress.
+    EXPECT_EQ(monitor.update({ 0.052, 60.0, 1e-2, 1e-2, 6, 474.9, 0.25, true }, config).status,
+        SolverStatus::UNSOLVED);
+    EXPECT_EQ(monitor.stagnation_count(), 0);
+
+    // Once both primal residual and objective cost genuinely stall for `window` steps, abort.
+    EXPECT_EQ(monitor.update({ 0.052, 60.0, 1e-2, 1e-2, 7, 474.9, 0.01, true }, config).status,
+        SolverStatus::UNSOLVED);
+    EXPECT_EQ(monitor.update({ 0.052, 60.0, 1e-2, 1e-2, 8, 474.9, 0.01, true }, config).status,
+        SolverStatus::UNSOLVED);
+    const auto stalled = monitor.update({ 0.052, 60.0, 1e-2, 1e-2, 9, 474.9, 0.01, true }, config);
+    EXPECT_EQ(stalled.status, SolverStatus::INSUFFICIENT_PROGRESS);
+    EXPECT_EQ(stalled.reason, TerminationReason::RESIDUAL_STAGNATION);
+}
+
+TEST(TerminationTest, ResidualStagnationMonitorRejectsUnboundedPrimalBlowupDespiteCostDrop)
+{
+    detail::ResidualStagnationMonitor monitor;
+    const detail::ResidualStagnationConfigView config {
+        true,
+        false,
+        false,
+        0,
+        3,
+        1e-3,
+        1e-9,
+        1e-4,
+        1e-4,
+        1e-5,
+        10.0,
+    };
+
+    // Initial infeasible primal residual 0.5 -> envelope cap = 10 * max(1.0, 0.5) = 10.0.
+    EXPECT_EQ(monitor.update({ 0.5, 10.0, 1e-2, 1e-2, 1, 0.0, 0.0, true }, config).status,
+        SolverStatus::UNSOLVED);
+
+    // Pathological unbounded drift: cost drops negative while primal violation exceeds 10.0.
+    EXPECT_EQ(monitor.update({ 15.0, 10.0, 1e-2, 1e-2, 2, -10.0, 1.0, true }, config).status,
+        SolverStatus::UNSOLVED);
+    EXPECT_EQ(monitor.update({ 25.0, 10.0, 1e-2, 1e-2, 3, -20.0, 1.0, true }, config).status,
+        SolverStatus::UNSOLVED);
+    const auto blown = monitor.update({ 35.0, 10.0, 1e-2, 1e-2, 4, -30.0, 1.0, true }, config);
+    EXPECT_EQ(blown.status, SolverStatus::INSUFFICIENT_PROGRESS);
+    EXPECT_EQ(blown.reason, TerminationReason::RESIDUAL_STAGNATION);
+}
+
+TEST(TerminationTest, ResidualStagnationMonitorRejectsUnguardedNoLineSearchSteps)
+{
+    detail::ResidualStagnationMonitor monitor;
+    const detail::ResidualStagnationConfigView unguarded_config {
+        true, false, false, 0, 3, 1e-3, 1e-9, 1e-4, 1e-4, 1e-5, 10.0,
+        false, // LineSearchType::NONE (unguarded full steps)
+    };
+
+    EXPECT_EQ(
+        monitor.update({ 0.04, 100.0, 1e-2, 1e-2, 1, 2500.0, 0.0, true }, unguarded_config).status,
+        SolverStatus::UNSOLVED);
+    EXPECT_EQ(
+        monitor.update({ 0.05, 80.0, 1e-2, 1e-2, 2, 1500.0, 1.0, true }, unguarded_config).status,
+        SolverStatus::UNSOLVED);
+    EXPECT_EQ(
+        monitor.update({ 0.05, 80.0, 1e-2, 1e-2, 3, 900.0, 1.0, true }, unguarded_config).status,
+        SolverStatus::UNSOLVED);
+    const auto res
+        = monitor.update({ 0.05, 80.0, 1e-2, 1e-2, 4, 400.0, 1.0, true }, unguarded_config);
+    EXPECT_EQ(res.status, SolverStatus::INSUFFICIENT_PROGRESS);
+    EXPECT_EQ(res.reason, TerminationReason::RESIDUAL_STAGNATION);
 }
 
 TEST(TerminationTest, RtiFixedIterationDoesNotMaskLinearSolveFailure)
@@ -714,4 +1157,63 @@ TEST(TerminationTest, GenericInsufficientProgressReasonDoesNotPretendCostStagnat
     EXPECT_EQ(info.termination_reason, TerminationReason::GENERIC_INSUFFICIENT_PROGRESS)
         << "Generic insufficient-progress fallbacks must not be mislabeled as cost "
            "stagnation; concrete stagnation paths should set their own reason.";
+}
+
+TEST(TerminationTest, NonlinearSteeringUnwindDoesNotFalseAbortOnResidualStagnation)
+{
+    constexpr int N = 50;
+    SolverConfig config;
+    config.print_level = PrintLevel::NONE;
+    config.default_dt = 0.1;
+    config.integrator = IntegratorType::EULER_EXPLICIT;
+    config.max_iters = 100;
+    config.tol_con = 1e-4;
+    config.tol_dual = 1e-4;
+    config.enable_residual_stagnation_detection = true;
+
+    MiniSolver<NonlinearSteeringUnwindModel, 60> solver(N, Backend::CPU_SERIAL, config);
+    ASSERT_EQ(solver.set_dt(0.1), ApiStatus::OK);
+    ASSERT_EQ(solver.set_initial_state({ 0.0, 0.622, -0.155, -0.221, 6.472 }), ApiStatus::OK);
+    solver.rollout_dynamics();
+
+    const SolverStatus status = solver.solve();
+    const SolverInfo& info = solver.get_info();
+
+    EXPECT_EQ(status, SolverStatus::OPTIMAL)
+        << "Active objective-reducing Filter steps during nonlinear steering unwinding must not "
+           "be aborted early as RESIDUAL_STAGNATION.";
+    EXPECT_NE(info.termination_reason, TerminationReason::RESIDUAL_STAGNATION);
+    EXPECT_LE(info.unscaled_primal_inf, config.tol_con);
+}
+
+TEST(TerminationTest, SoftCorridorSteeringWithRisingBareCostDoesNotFalseAbort)
+{
+    constexpr int N = 50;
+    for (ProblemScalingMethod scaling :
+        { ProblemScalingMethod::NONE, ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING }) {
+        SolverConfig config;
+        config.print_level = PrintLevel::NONE;
+        config.default_dt = 0.1;
+        config.integrator = IntegratorType::EULER_EXPLICIT;
+        config.max_iters = 150;
+        config.tol_con = 1e-4;
+        config.tol_dual = 1e-4;
+        config.tol_mu = 1e-5;
+        config.problem_scaling = scaling;
+        config.enable_residual_stagnation_detection = true;
+
+        MiniSolver<SoftCorridorSteeringUnwindModel, 60> solver(N, Backend::CPU_SERIAL, config);
+        ASSERT_EQ(solver.set_dt(0.1), ApiStatus::OK);
+        ASSERT_EQ(solver.set_initial_state({ 0.0, 0.622, -0.25, -0.32, 10.0 }), ApiStatus::OK);
+        solver.rollout_dynamics();
+
+        const SolverStatus status = solver.solve();
+        const SolverInfo& info = solver.get_info();
+
+        EXPECT_EQ(status, SolverStatus::OPTIMAL)
+            << "Soft-constraint avoidance steps that reduce total penalized NLP cost while bare "
+               "stage cost rises must not be aborted early as RESIDUAL_STAGNATION.";
+        EXPECT_NE(info.termination_reason, TerminationReason::RESIDUAL_STAGNATION);
+        EXPECT_LE(info.unscaled_primal_inf, config.tol_con);
+    }
 }

@@ -60,7 +60,10 @@ monitoring.
   barrier-modified Riccati work vectors.
 - `FEASIBLE` is primal-acceptable and may be finalized by postsolve.
 - Residual stagnation is a loop-level insufficient-progress signal, not an
-  infeasibility certificate.
+  infeasibility certificate; before loose primal feasibility it recognizes both
+  primal residual improvement and guarded-line-search (`FILTER` / `MERIT`)
+  accepted outer penalized-objective descent (stage cost plus active L1/L2 soft
+  violation penalties) within a bounded primal envelope.
 - Tiny-step stagnation does not independently claim strict convergence.
 
 ## Hot-Path And Allocation Policy
