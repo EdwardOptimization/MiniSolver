@@ -351,7 +351,7 @@ TEST(SolverQualityTest, FiniteDifferenceJacobianVerification)
 
     StageIterate<double, NX, NU, NC> iter;
     StageProblemData<double, NC, NP> prob;
-    StageLinearization<double, NX, NU, NC> lin;
+    detail::ModelStageLinearization<double, Model> lin;
     iter.set_zero();
     prob.set_zero();
     lin.set_zero();
@@ -425,7 +425,7 @@ TEST(SolverQualityTest, FiniteDifferenceJacobianVerification)
         }
     }
 
-    // --- Verify C = dg/dx via central FD ---
+    // --- Verify C = dg/dx via central FD (across extracted box metadata + general rows) ---
     for (int j = 0; j < NX; ++j) {
         auto iter_p = iter, iter_m = iter;
         iter_p.x(j) += eps;
@@ -433,12 +433,19 @@ TEST(SolverQualityTest, FiniteDifferenceJacobianVerification)
         Model::eval_stage_values(iter_p, prob);
         Model::eval_stage_values(iter_m, prob);
         for (int i = 0; i < NC; ++i) {
+            const ConstraintRowMeta meta = detail::constraint_row_meta<Model>(i);
+            double c_ij = 0.0;
+            if (meta.kind == ConstraintRowKind::BOX_STATE) {
+                c_ij = (meta.index == j) ? meta.coeff : 0.0;
+            } else if (meta.kind == ConstraintRowKind::GENERAL) {
+                c_ij = C_an(meta.index, j);
+            }
             double fd = (iter_p.g_val(i) - iter_m.g_val(i)) / (2 * eps);
-            EXPECT_NEAR(C_an(i, j), fd, 1e-4) << "C(" << i << "," << j << ") mismatch";
+            EXPECT_NEAR(c_ij, fd, 1e-4) << "C(" << i << "," << j << ") mismatch";
         }
     }
 
-    // --- Verify D = dg/du via central FD ---
+    // --- Verify D = dg/du via central FD (across extracted box metadata + general rows) ---
     for (int j = 0; j < NU; ++j) {
         auto iter_p = iter, iter_m = iter;
         iter_p.u(j) += eps;
@@ -446,8 +453,15 @@ TEST(SolverQualityTest, FiniteDifferenceJacobianVerification)
         Model::eval_stage_values(iter_p, prob);
         Model::eval_stage_values(iter_m, prob);
         for (int i = 0; i < NC; ++i) {
+            const ConstraintRowMeta meta = detail::constraint_row_meta<Model>(i);
+            double d_ij = 0.0;
+            if (meta.kind == ConstraintRowKind::BOX_CONTROL) {
+                d_ij = (meta.index == j) ? meta.coeff : 0.0;
+            } else if (meta.kind == ConstraintRowKind::GENERAL) {
+                d_ij = D_an(meta.index, j);
+            }
             double fd = (iter_p.g_val(i) - iter_m.g_val(i)) / (2 * eps);
-            EXPECT_NEAR(D_an(i, j), fd, 1e-4) << "D(" << i << "," << j << ") mismatch";
+            EXPECT_NEAR(d_ij, fd, 1e-4) << "D(" << i << "," << j << ") mismatch";
         }
     }
 
@@ -480,7 +494,7 @@ TEST(SolverQualityTest, ExactLagrangianHessianFiniteDifferenceVerification)
     constexpr int NX = 4, NU = 2, NC = 5, NP = 13;
     using IterStage = StageIterate<double, NX, NU, NC>;
     using ProbStage = StageProblemData<double, NC, NP>;
-    using LinStage = StageLinearization<double, NX, NU, NC>;
+    using LinStage = detail::ModelStageLinearization<double, Model>;
 
     ProbStage prob;
     prob.set_zero();
@@ -523,11 +537,18 @@ TEST(SolverQualityTest, ExactLagrangianHessianFiniteDifferenceVerification)
               grad_x = tmp_lin.q;
               grad_u = tmp_lin.r;
               for (int c = 0; c < NC; ++c) {
-                  for (int i = 0; i < NX; ++i) {
-                      grad_x(i) += tmp_lin.C(c, i) * input.lam(c);
-                  }
-                  for (int i = 0; i < NU; ++i) {
-                      grad_u(i) += tmp_lin.D(c, i) * input.lam(c);
+                  const ConstraintRowMeta meta = detail::constraint_row_meta<Model>(c);
+                  if (meta.kind == ConstraintRowKind::BOX_STATE) {
+                      grad_x(meta.index) += meta.coeff * input.lam(c);
+                  } else if (meta.kind == ConstraintRowKind::BOX_CONTROL) {
+                      grad_u(meta.index) += meta.coeff * input.lam(c);
+                  } else {
+                      for (int i = 0; i < NX; ++i) {
+                          grad_x(i) += tmp_lin.C(meta.index, i) * input.lam(c);
+                      }
+                      for (int i = 0; i < NU; ++i) {
+                          grad_u(i) += tmp_lin.D(meta.index, i) * input.lam(c);
+                      }
                   }
               }
           };

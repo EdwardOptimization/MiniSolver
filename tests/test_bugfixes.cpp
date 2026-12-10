@@ -413,9 +413,11 @@ TEST(BugfixTest, TerminalDualRecoveryNotPollutedByStaleDu)
 
 namespace {
 // Minimal linear solver that just produces a small descent direction.
-class BarrierHookMockSolver : public LinearSolver<4, 2, 5, 13, 10> {
+class BarrierHookMockSolver : public LinearSolver<CarModel::NX, CarModel::NU, CarModel::NC,
+                                  CarModel::NP, 10, CarModel::NC_GEN> {
 public:
-    using Base = LinearSolver<4, 2, 5, 13, 10>;
+    using Base = LinearSolver<CarModel::NX, CarModel::NU, CarModel::NC, CarModel::NP, 10,
+        CarModel::NC_GEN>;
     using typename Base::DirArray;
     using typename Base::IterArray;
     using typename Base::LinArray;

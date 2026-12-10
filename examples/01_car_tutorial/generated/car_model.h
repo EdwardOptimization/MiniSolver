@@ -15,6 +15,8 @@ struct CarModel {
     static const int NX=4;
     static const int NU=2;
     static const int NC=5;
+    static const int NC_BOX=4;
+    static const int NC_GEN=1;
     static const int NP=13;
 
     static constexpr std::uint64_t model_fingerprint = 0x5e496b1c40846523ull;
@@ -25,6 +27,13 @@ struct CarModel {
     static constexpr std::array<bool, NC> constraint_has_l2 = {false, false, false, false, false};
     static constexpr bool any_l1_constraints = false;
     static constexpr bool any_l2_constraints = false;
+    static constexpr std::array<ConstraintRowMeta, NC> constraint_row_meta = {{
+        ConstraintRowMeta{ConstraintRowKind::BOX_CONTROL, 0, 1.0},
+        ConstraintRowMeta{ConstraintRowKind::BOX_CONTROL, 0, -1.0},
+        ConstraintRowMeta{ConstraintRowKind::BOX_CONTROL, 1, 1.0},
+        ConstraintRowMeta{ConstraintRowKind::BOX_CONTROL, 1, -1.0},
+        ConstraintRowMeta{ConstraintRowKind::GENERAL, 0, 0.0}
+    }};
 
 
     // --- Name Arrays ---
@@ -262,7 +271,7 @@ struct CarModel {
         const StageProblemData<T, NC, NP>& ms_prob,
         IntegratorType type,
         double dt,
-        StageLinearization<T, NX, NU, NC>& ms_lin)
+        StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin)
     {
         (void)ms_out_iter;
         (void)ms_iter;
@@ -455,7 +464,7 @@ struct CarModel {
         const StageProblemData<T, NC, NP>& ms_prob,
         IntegratorType type,
         double dt,
-        StageLinearization<T, NX, NU, NC>& ms_lin)
+        StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin)
     {
         eval_dynamics_impl<T, false>(ms_iter, nullptr, ms_prob, type, dt, ms_lin);
     }
@@ -466,7 +475,7 @@ struct CarModel {
         const StageProblemData<T, NC, NP>& ms_prob,
         IntegratorType type,
         double dt,
-        StageLinearization<T, NX, NU, NC>& ms_lin)
+        StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin)
     {
         eval_dynamics_impl<T, true>(ms_iter, &ms_iter, ms_prob, type, dt, ms_lin);
     }
@@ -476,7 +485,7 @@ struct CarModel {
     static void eval_stage_linearization(
         const StageIterate<T, NX, NU, NC>& ms_iter,
         const StageProblemData<T, NC, NP>& ms_prob,
-        StageLinearization<T, NX, NU, NC>& ms_lin)
+        StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin)
     {
         (void)ms_iter;
         (void)ms_prob;
@@ -520,14 +529,10 @@ struct CarModel {
         ms_lin.r(1,0) = steer*tmp_l2;
 
         // C
-        ms_lin.C(4,0) = -tmp_l4*tmp_l6;
-        ms_lin.C(4,1) = -tmp_l5*tmp_l6;
+        ms_lin.C(0,0) = -tmp_l4*tmp_l6;
+        ms_lin.C(0,1) = -tmp_l5*tmp_l6;
 
         // D
-        ms_lin.D(0,0) = 1;
-        ms_lin.D(1,0) = -1;
-        ms_lin.D(2,1) = 1;
-        ms_lin.D(3,1) = -1;
 
         // Clear Hessian packets; nonzero entries are assigned below.
         ms_lin.Q.setZero();
@@ -565,7 +570,7 @@ struct CarModel {
     static void eval_terminal_linearization(
         const StageIterate<T, NX, NU, NC>& ms_iter,
         const StageProblemData<T, NC, NP>& ms_prob,
-        StageLinearization<T, NX, NU, NC>& ms_lin)
+        StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin)
     {
         (void)ms_iter;
         (void)ms_prob;
@@ -606,8 +611,8 @@ struct CarModel {
         // r
 
         // C
-        ms_lin.C(4,0) = tmp_l2*tmp_l4;
-        ms_lin.C(4,1) = tmp_l3*tmp_l4;
+        ms_lin.C(0,0) = tmp_l2*tmp_l4;
+        ms_lin.C(0,1) = tmp_l3*tmp_l4;
 
         // D
 
@@ -649,7 +654,7 @@ struct CarModel {
     static void compute_fused_riccati_step(
         const MSMat<T, NX, NX>& Vxx,
         const MSVec<T, NX>& Vx,
-        const StageLinearization<T, NX, NU, NC>& ms_lin,
+        const StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin,
         StageRiccatiWorkspace<T, NX, NU, NC>& ms_ric)
     {
         (void)Vxx;

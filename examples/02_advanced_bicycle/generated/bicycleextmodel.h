@@ -15,6 +15,8 @@ struct BicycleExtModel {
     static const int NX=6;
     static const int NU=2;
     static const int NC=10;
+    static const int NC_BOX=10;
+    static const int NC_GEN=0;
     static const int NP=15;
 
     static constexpr std::uint64_t model_fingerprint = 0xfdc9eba037df0f4full;
@@ -25,6 +27,18 @@ struct BicycleExtModel {
     static constexpr std::array<bool, NC> constraint_has_l2 = {false, false, false, false, false, false, false, false, false, false};
     static constexpr bool any_l1_constraints = false;
     static constexpr bool any_l2_constraints = false;
+    static constexpr std::array<ConstraintRowMeta, NC> constraint_row_meta = {{
+        ConstraintRowMeta{ConstraintRowKind::BOX_STATE, 4, 1.0},
+        ConstraintRowMeta{ConstraintRowKind::BOX_STATE, 4, -1.0},
+        ConstraintRowMeta{ConstraintRowKind::BOX_STATE, 5, 1.0},
+        ConstraintRowMeta{ConstraintRowKind::BOX_STATE, 5, -1.0},
+        ConstraintRowMeta{ConstraintRowKind::BOX_STATE, 3, 1.0},
+        ConstraintRowMeta{ConstraintRowKind::BOX_STATE, 3, -1.0},
+        ConstraintRowMeta{ConstraintRowKind::BOX_CONTROL, 1, 1.0},
+        ConstraintRowMeta{ConstraintRowKind::BOX_CONTROL, 1, -1.0},
+        ConstraintRowMeta{ConstraintRowKind::BOX_CONTROL, 0, 1.0},
+        ConstraintRowMeta{ConstraintRowKind::BOX_CONTROL, 0, -1.0}
+    }};
 
 
     // --- Name Arrays ---
@@ -281,7 +295,7 @@ struct BicycleExtModel {
         const StageProblemData<T, NC, NP>& ms_prob,
         IntegratorType type,
         double dt,
-        StageLinearization<T, NX, NU, NC>& ms_lin)
+        StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin)
     {
         (void)ms_out_iter;
         (void)ms_iter;
@@ -501,7 +515,7 @@ struct BicycleExtModel {
         const StageProblemData<T, NC, NP>& ms_prob,
         IntegratorType type,
         double dt,
-        StageLinearization<T, NX, NU, NC>& ms_lin)
+        StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin)
     {
         eval_dynamics_impl<T, false>(ms_iter, nullptr, ms_prob, type, dt, ms_lin);
     }
@@ -512,7 +526,7 @@ struct BicycleExtModel {
         const StageProblemData<T, NC, NP>& ms_prob,
         IntegratorType type,
         double dt,
-        StageLinearization<T, NX, NU, NC>& ms_lin)
+        StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin)
     {
         eval_dynamics_impl<T, true>(ms_iter, &ms_iter, ms_prob, type, dt, ms_lin);
     }
@@ -522,7 +536,7 @@ struct BicycleExtModel {
     static void eval_stage_linearization(
         const StageIterate<T, NX, NU, NC>& ms_iter,
         const StageProblemData<T, NC, NP>& ms_prob,
-        StageLinearization<T, NX, NU, NC>& ms_lin)
+        StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin)
     {
         (void)ms_iter;
         (void)ms_prob;
@@ -552,10 +566,6 @@ struct BicycleExtModel {
         T tmp_l4 = 2*w_jerk;
         T tmp_l5 = 2*w_pos;
 
-        // Clear generated output packets; nonzero entries are assigned below.
-        ms_lin.C.setZero();
-        ms_lin.D.setZero();
-
         // q
         ms_lin.q(0,0) = w_pos*(2*x - 2*x_ref);
         ms_lin.q(1,0) = w_pos*(2*y - 2*y_ref);
@@ -567,20 +577,6 @@ struct BicycleExtModel {
         // r
         ms_lin.r(0,0) = dkappa*tmp_l3;
         ms_lin.r(1,0) = jerk*tmp_l4;
-
-        // C
-        ms_lin.C(0,4) = 1;
-        ms_lin.C(1,4) = -1;
-        ms_lin.C(2,5) = 1;
-        ms_lin.C(3,5) = -1;
-        ms_lin.C(4,3) = 1;
-        ms_lin.C(5,3) = -1;
-
-        // D
-        ms_lin.D(6,1) = 1;
-        ms_lin.D(7,1) = -1;
-        ms_lin.D(8,0) = 1;
-        ms_lin.D(9,0) = -1;
 
         // Clear Hessian packets; nonzero entries are assigned below.
         ms_lin.Q.setZero();
@@ -606,7 +602,7 @@ struct BicycleExtModel {
     static void eval_terminal_linearization(
         const StageIterate<T, NX, NU, NC>& ms_iter,
         const StageProblemData<T, NC, NP>& ms_prob,
-        StageLinearization<T, NX, NU, NC>& ms_lin)
+        StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin)
     {
         (void)ms_iter;
         (void)ms_prob;
@@ -636,8 +632,6 @@ struct BicycleExtModel {
 
         // Clear generated output packets; nonzero entries are assigned below.
         ms_lin.r.setZero();
-        ms_lin.C.setZero();
-        ms_lin.D.setZero();
 
         // q
         ms_lin.q(0,0) = w_pos*(2*x - 2*x_ref);
@@ -648,16 +642,6 @@ struct BicycleExtModel {
         ms_lin.q(5,0) = a*tmp_l2;
 
         // r
-
-        // C
-        ms_lin.C(0,4) = 1;
-        ms_lin.C(1,4) = -1;
-        ms_lin.C(2,5) = 1;
-        ms_lin.C(3,5) = -1;
-        ms_lin.C(4,3) = 1;
-        ms_lin.C(5,3) = -1;
-
-        // D
 
         // Clear Hessian packets; nonzero entries are assigned below.
         ms_lin.Q.setZero();
@@ -685,7 +669,7 @@ struct BicycleExtModel {
     static void compute_fused_riccati_step(
         const MSMat<T, NX, NX>& Vxx,
         const MSVec<T, NX>& Vx,
-        const StageLinearization<T, NX, NU, NC>& ms_lin,
+        const StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin,
         StageRiccatiWorkspace<T, NX, NU, NC>& ms_ric)
     {
         (void)Vxx;

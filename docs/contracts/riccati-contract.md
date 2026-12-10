@@ -44,6 +44,7 @@ backend failure.
 | `RIC-008` | `LinearSolveResult` carries degraded-step diagnostics with the solve result. | `covered` |
 | `RIC-009` | The small-control degraded freeze may handle only near-semidefinite singular directions; genuine negative curvature must fail the linear attempt so regularization retry has precedence. | `covered` |
 | `RIC-010` | Vector-only factor-reuse back-solves (`solve_with_factors` and IPOPT Eq. 27 `solve_soc`) reuse cached active Riccati factors without re-factorizing or double-counting degraded-step diagnostics. | `covered` |
+| `RIC-011` | Extracted single-variable box-bound rows execute `O(1)` diagonal/index updates across barrier condensation, RHS back-solve, dual/SOC recovery, reduced KKT stationarity, line-search directional derivatives, row scaling, and restoration, matching the equivalent dense `C/D` oracle. | `covered` |
 
 ## Failure Semantics
 
@@ -68,6 +69,7 @@ backend failure.
 | `RIC-008` | `tests/test_riccati.cpp::RiccatiTest.NearSemidefiniteQuuCanFreezeSingularControlDimension`, `tests/test_status.cpp::StatusTest.SolverInfoReportsDegradedRiccatiStep` | `covered` |
 | `RIC-009` | `tests/test_riccati.cpp::RiccatiTest.StronglyIndefiniteQuuFailsInsteadOfFreezingNegativeCurvature`, `tests/test_riccati.cpp::RiccatiTest.OffDiagonalIndefiniteQuuFailsInsteadOfFreezingNegativeCurvature`, `tests/test_status.cpp::StatusTest.RegularizationStrategyRejectsStationaryNegativeCurvature` | `covered` |
 | `RIC-010` | `tests/test_riccati.cpp::RiccatiTest.SolveWithFactorsMatchesFullRefactorizationSmallAndLargeControl`, `tests/test_riccati.cpp::RiccatiTest.SocSolveReusesActiveFactorizationWithoutRefactorizing`, `tests/test_bugfixes.cpp::BugfixTest.MehrotraIterationCallsOneFactorSolveAndOneBacksolvePerIteration` | `covered` |
+| `RIC-011` | `tests/test_riccati.cpp::RiccatiTest.ExtractedBoxBoundsMatchGenericDenseKernelBitIdentically` | `covered` |
 
 ## Open Gaps
 

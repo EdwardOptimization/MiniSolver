@@ -105,12 +105,16 @@ namespace detail {
     double compute_auto_constraint_row_scale(
         const IterStage& iter, const LinStage& lin, const SolverConfig& config, int row)
     {
+        static_assert(LinStage::NC_GEN == LinStage::NC,
+            "Model-free compute_auto_constraint_row_scale requires dense NC_GEN == NC");
         double row_norm = std::abs(iter.g_unscaled(row));
-        for (int j = 0; j < LinStage::NX; ++j) {
-            row_norm = accumulate_scale_norm(row_norm, std::abs(lin.C(row, j)));
-        }
-        for (int j = 0; j < LinStage::NU; ++j) {
-            row_norm = accumulate_scale_norm(row_norm, std::abs(lin.D(row, j)));
+        if constexpr (LinStage::NC_GEN > 0) {
+            for (int j = 0; j < LinStage::NX; ++j) {
+                row_norm = accumulate_scale_norm(row_norm, std::abs(lin.C(row, j)));
+            }
+            for (int j = 0; j < LinStage::NU; ++j) {
+                row_norm = accumulate_scale_norm(row_norm, std::abs(lin.D(row, j)));
+            }
         }
         if (std::isinf(row_norm)) {
             return config.constraint_row_scale_min;
@@ -123,6 +127,46 @@ namespace detail {
         const double raw_scale = 1.0 / row_norm;
         return std::min(
             config.constraint_row_scale_max, std::max(config.constraint_row_scale_min, raw_scale));
+    }
+
+    template <typename Model, typename IterStage, typename LinStage>
+    double compute_auto_constraint_row_scale(const IterStage& iter, const LinStage& lin,
+        const SolverConfig& config, int row, bool is_terminal = false)
+    {
+        if constexpr (model_nc_box_v<Model> == 0) {
+            (void)is_terminal;
+            return compute_auto_constraint_row_scale(iter, lin, config, row);
+        } else {
+            double row_norm = std::abs(iter.g_unscaled(row));
+            const ConstraintRowMeta meta = constraint_row_meta<Model>(row);
+            if (meta.kind == ConstraintRowKind::BOX_STATE) {
+                row_norm = accumulate_scale_norm(row_norm, std::abs(meta.coeff));
+            } else if (meta.kind == ConstraintRowKind::BOX_CONTROL) {
+                if (!is_terminal) {
+                    row_norm = accumulate_scale_norm(row_norm, std::abs(meta.coeff));
+                }
+            } else {
+                if constexpr (LinStage::NC_GEN > 0) {
+                    for (int j = 0; j < LinStage::NX; ++j) {
+                        row_norm = accumulate_scale_norm(row_norm, std::abs(lin.C(meta.index, j)));
+                    }
+                    for (int j = 0; j < LinStage::NU; ++j) {
+                        row_norm = accumulate_scale_norm(row_norm, std::abs(lin.D(meta.index, j)));
+                    }
+                }
+            }
+            if (std::isinf(row_norm)) {
+                return config.constraint_row_scale_min;
+            }
+            if (std::isnan(row_norm)) {
+                return row_norm;
+            }
+
+            row_norm = std::max(row_norm, 1.0);
+            const double raw_scale = 1.0 / row_norm;
+            return std::min(config.constraint_row_scale_max,
+                std::max(config.constraint_row_scale_min, raw_scale));
+        }
     }
 
     template <typename IterStage, typename ProbStage>
@@ -144,7 +188,7 @@ namespace detail {
         }
     }
 
-    template <typename ProbStage, typename LinStage>
+    template <typename Model, typename ProbStage, typename LinStage>
     void apply_stage_linearization_scaling(
         const ProbStage& prob, double objective_scale, const SolverConfig& config, LinStage& lin)
     {
@@ -156,14 +200,20 @@ namespace detail {
             lin.H = lin.H * objective_scale;
         }
 
-        if (constraint_row_scaling_active(config)) {
-            for (int i = 0; i < ProbStage::NC; ++i) {
-                const double scale = prob.constraint_row_scale(i);
-                for (int j = 0; j < LinStage::NX; ++j) {
-                    lin.C(i, j) *= scale;
-                }
-                for (int j = 0; j < LinStage::NU; ++j) {
-                    lin.D(i, j) *= scale;
+        if constexpr (LinStage::NC_GEN > 0) {
+            if (constraint_row_scaling_active(config)) {
+                for (int i = 0; i < ProbStage::NC; ++i) {
+                    const ConstraintRowMeta meta = constraint_row_meta<Model>(i);
+                    if (meta.kind != ConstraintRowKind::GENERAL) {
+                        continue;
+                    }
+                    const double scale = prob.constraint_row_scale(i);
+                    for (int j = 0; j < LinStage::NX; ++j) {
+                        lin.C(meta.index, j) *= scale;
+                    }
+                    for (int j = 0; j < LinStage::NU; ++j) {
+                        lin.D(meta.index, j) *= scale;
+                    }
                 }
             }
         }
@@ -230,7 +280,7 @@ namespace detail {
         bool is_terminal = false)
     {
         evaluate_stage_linearization_raw<Model>(iter, prob, config, dt, lin, is_terminal);
-        apply_stage_linearization_scaling(prob, objective_scale, config, lin);
+        apply_stage_linearization_scaling<Model>(prob, objective_scale, config, lin);
     }
 
     // =========================================================================
@@ -285,12 +335,12 @@ namespace detail {
         } else if (refresh_auto_constraint_scaling) {
             for (int i = 0; i < ProbStage::NC; ++i) {
                 prob.constraint_row_scale(i)
-                    = compute_auto_constraint_row_scale(iter, lin, config, i);
+                    = compute_auto_constraint_row_scale<Model>(iter, lin, config, i, is_terminal);
             }
         }
 
         apply_stage_value_scaling(iter, prob, stage_obj_scale, config);
-        apply_stage_linearization_scaling(prob, stage_obj_scale, config, lin);
+        apply_stage_linearization_scaling<Model>(prob, stage_obj_scale, config, lin);
         refresh_soft_constraint_weights<Model>(prob, stage_obj_scale, config);
         return stage_obj_scale;
     }
@@ -330,7 +380,8 @@ namespace detail {
                 } else {
                     for (int i = 0; i < ProblemDataType::StageType::NC; ++i) {
                         problem[k].constraint_row_scale(i)
-                            = compute_auto_constraint_row_scale(traj[k], lin[k], config, i);
+                            = compute_auto_constraint_row_scale<Model>(
+                                traj[k], lin[k], config, i, k == N);
                     }
                 }
             }
@@ -340,7 +391,8 @@ namespace detail {
 
         for (int k = 0; k <= N; ++k) {
             apply_stage_value_scaling(traj[k], problem[k], problem.objective_scale, config);
-            apply_stage_linearization_scaling(problem[k], problem.objective_scale, config, lin[k]);
+            apply_stage_linearization_scaling<Model>(
+                problem[k], problem.objective_scale, config, lin[k]);
             refresh_soft_constraint_weights<Model>(problem[k], problem.objective_scale, config);
         }
     }

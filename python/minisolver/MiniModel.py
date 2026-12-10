@@ -1,5 +1,6 @@
 import sympy as sp
 import hashlib
+import math
 import os
 import re
 
@@ -946,10 +947,62 @@ class OptimalControlModel:
 
         return code
 
-    def _generate_linearization_section(self, x_vec, u_vec, terminal=False):
+    def _classify_constraint_rows(self, x_vec, u_vec):
+        nc = len(self.constraints)
+        nx = len(self.states)
+        nu = len(self.controls)
+        special_indices = {info['index'] for info in self.special_constraints}
+        row_meta = []
+        general_indices = []
+
+        if nc == 0:
+            return row_meta, general_indices
+
+        g_mat = sp.Matrix(self.constraints)
+        C_full = g_mat.jacobian(x_vec)
+        D_full = g_mat.jacobian(u_vec)
+
+        for i in range(nc):
+            classified = None
+            if i not in special_indices and self.constraint_include_terminal[i]:
+                nonzeros = []
+                for j in range(nx):
+                    val = sp.simplify(C_full[i, j])
+                    if self._is_nonzero_expr(val):
+                        nonzeros.append(("BOX_STATE", j, val))
+                for j in range(nu):
+                    val = sp.simplify(D_full[i, j])
+                    if self._is_nonzero_expr(val):
+                        nonzeros.append(("BOX_CONTROL", j, val))
+                if len(nonzeros) == 1:
+                    kind, var_idx, deriv_expr = nonzeros[0]
+                    if len(deriv_expr.free_symbols) == 0:
+                        coeff_val = float(sp.N(deriv_expr))
+                        if math.isfinite(coeff_val) and coeff_val != 0.0:
+                            classified = {
+                                "kind": kind,
+                                "index": var_idx,
+                                "coeff": coeff_val,
+                            }
+
+            if classified is not None:
+                row_meta.append(classified)
+            else:
+                gen_idx = len(general_indices)
+                general_indices.append(i)
+                row_meta.append({
+                    "kind": "GENERAL",
+                    "index": gen_idx,
+                    "coeff": 0.0,
+                })
+
+        return row_meta, general_indices
+
+    def _generate_linearization_section(self, x_vec, u_vec, general_indices, terminal=False):
         nx = len(self.states)
         nu = len(self.controls)
         nc = len(self.constraints)
+        nc_gen = len(general_indices)
         xu_vec = sp.Matrix.vstack(x_vec, u_vec)
         u_zero = self._terminal_substitutions() if terminal else None
 
@@ -964,9 +1017,10 @@ class OptimalControlModel:
             general_objective = sp.sympify(self.objective)
             con_list = list(self.constraints)
 
-        g_mat = sp.Matrix(con_list) if nc > 0 else sp.Matrix.zeros(0, 1)
-        C_expr = g_mat.jacobian(x_vec) if nc > 0 else sp.Matrix.zeros(0, nx)
-        D_expr = g_mat.jacobian(u_vec) if nc > 0 else sp.Matrix.zeros(0, nu)
+        gen_con_list = [con_list[i] for i in general_indices]
+        g_gen_mat = sp.Matrix(gen_con_list) if nc_gen > 0 else sp.Matrix.zeros(0, 1)
+        C_expr = g_gen_mat.jacobian(x_vec) if nc_gen > 0 else sp.Matrix.zeros(0, nx)
+        D_expr = g_gen_mat.jacobian(u_vec) if nc_gen > 0 else sp.Matrix.zeros(0, nu)
 
         grad_cost = sp.Matrix([total_objective]).jacobian(xu_vec).T
         q_grad = grad_cost[:nx, :]
@@ -982,8 +1036,8 @@ class OptimalControlModel:
 
         lam_sym = [sp.symbols(f"lam_{i}") for i in range(nc)]
         hess_con_total = sp.zeros(nx + nu, nx + nu)
-        if nc > 0:
-            for i in range(nc):
+        if nc_gen > 0:
+            for i in general_indices:
                 hess_con_total += lam_sym[i] * sp.hessian(con_list[i], xu_vec)
 
         hess_mode1_delta = sp.simplify(hess_cost_delta + hess_con_total)
@@ -1014,7 +1068,7 @@ class OptimalControlModel:
         code += f"    static void {fn_name}(\n"
         code += "        const StageIterate<T, NX, NU, NC>& ms_iter,\n"
         code += "        const StageProblemData<T, NC, NP>& ms_prob,\n"
-        code += "        StageLinearization<T, NX, NU, NC>& ms_lin)\n"
+        code += "        StageLinearization<T, NX, NU, NC, NC_GEN>& ms_lin)\n"
         code += "    {\n"
         code += "        (void)ms_iter;\n"
         code += "        (void)ms_prob;\n"
@@ -1037,7 +1091,7 @@ class OptimalControlModel:
 
         code += self._generate_assign_block(
             "ms_lin",
-            [("q", 0, nx, 1), ("r", 1, nu, 1), ("C", 5, nc, nx), ("D", 6, nc, nu)],
+            [("q", 0, nx, 1), ("r", 1, nu, 1), ("C", 5, nc_gen, nx), ("D", 6, nc_gen, nu)],
             reduced_base,
         )
 
@@ -1402,8 +1456,16 @@ class OptimalControlModel:
 
         return integrator_type
 
-    def _generate_model_constants(self, nx, nu, nc, np_param, integrator_type):
-        code = f"static const int NX={nx};\n    static const int NU={nu};\n    static const int NC={nc};\n    static const int NP={np_param};"
+    def _generate_model_constants(self, nx, nu, nc, np_param, integrator_type, row_meta, nc_gen):
+        nc_box = nc - nc_gen
+        code = (
+            f"static const int NX={nx};\n"
+            f"    static const int NU={nu};\n"
+            f"    static const int NC={nc};\n"
+            f"    static const int NC_BOX={nc_box};\n"
+            f"    static const int NC_GEN={nc_gen};\n"
+            f"    static const int NP={np_param};"
+        )
 
         fingerprint = self._compute_model_fingerprint(integrator_type)
         code += f"\n\n    static constexpr std::uint64_t model_fingerprint = 0x{fingerprint:016x}ull;"
@@ -1433,6 +1495,18 @@ class OptimalControlModel:
         code += f"    static constexpr std::array<bool, NC> constraint_has_l2 = {l2_flags};\n"
         code += f"    static constexpr bool any_l1_constraints = {any_l1};\n"
         code += f"    static constexpr bool any_l2_constraints = {any_l2};\n"
+        if nc == 0:
+            code += "    static constexpr std::array<ConstraintRowMeta, 0> constraint_row_meta = {};\n"
+        else:
+            meta_entries = ",\n        ".join(
+                f"ConstraintRowMeta{{ConstraintRowKind::{m['kind']}, {m['index']}, {repr(float(m['coeff']))}}}"
+                for m in row_meta
+            )
+            code += (
+                "    static constexpr std::array<ConstraintRowMeta, NC> constraint_row_meta = {{\n"
+                f"        {meta_entries}\n"
+                "    }};\n"
+            )
         return code
 
     def _generate_soft_constraint_weight_updater(self, loss_type):
@@ -1841,9 +1915,11 @@ class OptimalControlModel:
         print("Optimizing expressions (CSE)...")
         g_vec = sp.Matrix(self.constraints) if nc > 0 else sp.Matrix.zeros(0, 1)
         D_expr = g_vec.jacobian(u_vec) if nc > 0 else sp.Matrix.zeros(0, nu)
+        row_meta, general_indices = self._classify_constraint_rows(x_vec, u_vec)
+        nc_gen = len(general_indices)
 
         code_constants = self._generate_model_constants(
-            nx, nu, nc, np_param, integrator_type)
+            nx, nu, nc, np_param, integrator_type, row_meta, nc_gen)
         code_names = self._generate_name_arrays()
         code_integrate = self._generate_integrate_body(x_next_direct, nx)
         code_update_soft_weights = self._generate_soft_constraint_weights_section()
@@ -1853,9 +1929,9 @@ class OptimalControlModel:
         code_compute_soc_con = self._generate_soc_constraints_body()
 
         code_eval_stage_lin, r_grad = self._generate_linearization_section(
-            x_vec, u_vec, terminal=False)
+            x_vec, u_vec, general_indices, terminal=False)
         code_eval_terminal_lin, _ = self._generate_linearization_section(
-            x_vec, u_vec, terminal=True)
+            x_vec, u_vec, general_indices, terminal=True)
 
         # 4. Generate Fused Riccati Kernel
         code_fused_riccati = ""

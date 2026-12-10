@@ -39,6 +39,7 @@ Riccati code generation.
 | Static dimensions and names | Solver constructor/setters | Model metadata. |
 | Cost/dynamics/constraint functions | Model evaluation and Riccati | Numerical packets. |
 | Soft metadata and updater | Constraint semantics/model evaluation | Structural flags and per-knot weights. |
+| Box-bound row metadata (`NC_BOX`, `NC_GEN`, `constraint_row_meta`) | Riccati, KKT residual, line search, scaling | Compile-time `O(1)` single-variable box classification and shrunk general `C/D` row count. |
 | Model fingerprint | Snapshot/replay | Model compatibility check. |
 
 ## Owned State

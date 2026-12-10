@@ -46,8 +46,7 @@ namespace detail {
             std::declval<StageIterate<double, M::NX, M::NU, M::NC>&>(),
             std::declval<const StageProblemData<double, M::NC, M::NP>&>(),
             std::declval<IntegratorType>(), std::declval<double>(),
-            std::declval<StageLinearization<double, M::NX, M::NU, M::NC>&>()))>> : std::true_type {
-    };
+            std::declval<ModelStageLinearization<double, M>&>()))>> : std::true_type { };
 
     template <typename M>
     inline constexpr bool has_eval_dynamics_combined_v = has_eval_dynamics_combined<M>::value;
@@ -70,7 +69,7 @@ public:
 
     using IterStage = StageIterate<double, NX, NU, NC>;
     using ProbStage = StageProblemData<double, NC, NP>;
-    using LinStage = StageLinearization<double, NX, NU, NC>;
+    using LinStage = detail::ModelStageLinearization<double, Model>;
 
     // Full dynamics evaluation (writes f_resid to iter and discrete A, B to lin).
     static void compute_dynamics(IterStage& iter, const ProbStage& prob, IntegratorType type,

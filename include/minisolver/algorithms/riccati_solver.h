@@ -6,14 +6,16 @@
 namespace minisolver {
 
 template <typename Model, int MAX_N>
-class RiccatiSolver : public LinearSolver<Model::NX, Model::NU, Model::NC, Model::NP, MAX_N> {
+class RiccatiSolver : public LinearSolver<Model::NX, Model::NU, Model::NC, Model::NP, MAX_N,
+                          detail::model_nc_gen_v<Model>> {
 public:
     static constexpr int NX = Model::NX;
     static constexpr int NU = Model::NU;
     static constexpr int NC = Model::NC;
     static constexpr int NP = Model::NP;
+    static constexpr int NC_GEN = detail::model_nc_gen_v<Model>;
 
-    using Base = LinearSolver<NX, NU, NC, NP, MAX_N>;
+    using Base = LinearSolver<NX, NU, NC, NP, MAX_N, NC_GEN>;
     using typename Base::AffSlackDualArray;
     using typename Base::DirArray;
     using typename Base::IterArray;

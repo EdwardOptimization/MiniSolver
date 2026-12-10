@@ -1,8 +1,24 @@
-#include "../examples/01_car_tutorial/generated/car_model.h"
 #include "minisolver/algorithms/riccati_solver.h"
+#include "minisolver/debug/solver_snapshot.h"
+#include "minisolver/solver/solver.h"
+#include <cstdio>
 #include <gtest/gtest.h>
 
 using namespace minisolver;
+
+namespace {
+struct UnconstrainedRiccatiMockModel {
+    static constexpr int NX = 4;
+    static constexpr int NU = 2;
+    static constexpr int NC = 5;
+    static constexpr int NP = 13;
+
+    static constexpr std::array<bool, NC> constraint_has_l1 = { false, false, false, false, false };
+    static constexpr std::array<bool, NC> constraint_has_l2 = { false, false, false, false, false };
+    static constexpr bool any_l1_constraints = false;
+    static constexpr bool any_l2_constraints = false;
+};
+} // namespace
 
 TEST(RiccatiTest, FastInverseRejectsNonSPD)
 {
@@ -27,7 +43,7 @@ TEST(RiccatiTest, FastInverseRejectsNonSPD)
 TEST(RiccatiTest, StronglyIndefiniteQuuFailsInsteadOfFreezingNegativeCurvature)
 {
     constexpr int N = 2;
-    using SolverType = RiccatiSolver<CarModel, N>;
+    using SolverType = RiccatiSolver<UnconstrainedRiccatiMockModel, N>;
 
     SolverType::IterArray traj;
     SolverType::ProbArray prob;
@@ -67,7 +83,7 @@ TEST(RiccatiTest, StronglyIndefiniteQuuFailsInsteadOfFreezingNegativeCurvature)
 TEST(RiccatiTest, OffDiagonalIndefiniteQuuFailsInsteadOfFreezingNegativeCurvature)
 {
     constexpr int N = 2;
-    using SolverType = RiccatiSolver<CarModel, N>;
+    using SolverType = RiccatiSolver<UnconstrainedRiccatiMockModel, N>;
 
     SolverType::IterArray traj;
     SolverType::ProbArray prob;
@@ -100,7 +116,7 @@ TEST(RiccatiTest, OffDiagonalIndefiniteQuuFailsInsteadOfFreezingNegativeCurvatur
 TEST(RiccatiTest, NearSemidefiniteQuuCanFreezeSingularControlDimension)
 {
     constexpr int N = 2;
-    using SolverType = RiccatiSolver<CarModel, N>;
+    using SolverType = RiccatiSolver<UnconstrainedRiccatiMockModel, N>;
 
     SolverType::IterArray traj;
     SolverType::ProbArray prob;
@@ -142,7 +158,7 @@ TEST(RiccatiTest, NearSemidefiniteQuuCanFreezeSingularControlDimension)
 TEST(RiccatiTest, TrivialLQR)
 {
     constexpr int N = 2;
-    using SolverType = RiccatiSolver<CarModel, N>;
+    using SolverType = RiccatiSolver<UnconstrainedRiccatiMockModel, N>;
 
     SolverType::IterArray traj;
     SolverType::ProbArray prob;
@@ -518,4 +534,386 @@ TEST(RiccatiTest, SocSolveReusesActiveFactorizationWithoutRefactorizing)
         EXPECT_LT(MatOps::norm_inf(dir_soc[k].dlam - dir_main[k].dlam), 1e-13);
         EXPECT_LT(MatOps::norm_inf(dir_soc[k].dsoft_s - dir_main[k].dsoft_s), 1e-13);
     }
+}
+
+namespace {
+
+template <bool UseBoxExtraction, bool IncludeNonlinearObstacle> struct BoxExtractionParityBase {
+    static const int NX = 2;
+    static const int NU = 2;
+    static const int NC = IncludeNonlinearObstacle ? 5 : 4;
+    static const int NP = 3;
+
+    static constexpr std::array<const char*, NX> state_names = { "x0", "x1" };
+    static constexpr std::array<const char*, NU> control_names = { "u0", "u1" };
+    static constexpr std::array<const char*, NP> param_names = { "p_ub", "p_l1", "p_l2" };
+
+    // Row 0: Hard BOX_STATE (x0 - p_ub <= 0, coeff +1.0)
+    // Row 1: Pure L1 soft BOX_STATE (-2.0 * x1 - 0.1 <= 0, coeff -2.0)
+    // Row 2: Pure L2 soft BOX_CONTROL (1.5 * u0 - 0.2 <= 0, coeff +1.5)
+    // Row 3: Mixed L1+L2 soft BOX_CONTROL (-u1 - 0.3 <= 0, coeff -1.0)
+    // Row 4 (optional): Hard GENERAL curved obstacle (2.0 * x0^2 - x1 - 0.15 <= 0)
+    static constexpr std::array<bool, NC> make_l1_flags()
+    {
+        if constexpr (IncludeNonlinearObstacle) {
+            return { false, true, false, true, false };
+        } else {
+            return { false, true, false, true };
+        }
+    }
+    static constexpr std::array<bool, NC> make_l2_flags()
+    {
+        if constexpr (IncludeNonlinearObstacle) {
+            return { false, false, true, true, false };
+        } else {
+            return { false, false, true, true };
+        }
+    }
+
+    static constexpr std::array<bool, NC> constraint_has_l1 = make_l1_flags();
+    static constexpr std::array<bool, NC> constraint_has_l2 = make_l2_flags();
+    static constexpr bool any_l1_constraints = true;
+    static constexpr bool any_l2_constraints = true;
+
+    template <typename T>
+    static void update_soft_constraint_weights(StageProblemData<T, NC, NP>& prob)
+    {
+        prob.l1_weight.setZero();
+        prob.l2_weight.setZero();
+        prob.l1_weight(1) = prob.p(1);
+        prob.l2_weight(2) = prob.p(2);
+        prob.l1_weight(3) = T(0.8) * prob.p(1);
+        prob.l2_weight(3) = T(0.5) * prob.p(2);
+    }
+
+    template <typename T>
+    static MSVec<T, NX> integrate(const MSVec<T, NX>& x, const MSVec<T, NU>& u,
+        const MSVec<T, NP>& /*p*/, double dt, IntegratorType /*type*/)
+    {
+        MSVec<T, NX> xn;
+        xn(0) = x(0) + dt * (T(0.9) * x(1) + u(0));
+        xn(1) = x(1) + dt * (-T(0.2) * x(0) + u(1));
+        return xn;
+    }
+
+    template <typename T>
+    static void eval_stage_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
+    {
+        const T dx0 = iter.x(0) - T(0.8);
+        const T dx1 = iter.x(1) + T(0.3);
+        iter.cost_unscaled = T(3.0) * dx0 * dx0 + T(2.5) * dx1 * dx1
+            + T(0.4) * iter.u(0) * iter.u(0) + T(0.6) * iter.u(1) * iter.u(1);
+        iter.cost = iter.cost_unscaled;
+
+        iter.g_unscaled(0) = iter.x(0) - prob.p(0);
+        iter.g_unscaled(1) = -T(2.0) * iter.x(1) - T(0.1);
+        iter.g_unscaled(2) = T(1.5) * iter.u(0) - T(0.2);
+        iter.g_unscaled(3) = -iter.u(1) - T(0.3);
+        if constexpr (IncludeNonlinearObstacle) {
+            iter.g_unscaled(4) = T(2.0) * iter.x(0) * iter.x(0) - iter.x(1) - T(0.15);
+        }
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+    }
+
+    template <typename T>
+    static void eval_terminal_values(
+        StageIterate<T, NX, NU, NC>& iter, const StageProblemData<T, NC, NP>& prob)
+    {
+        const T dx0 = iter.x(0) - T(0.8);
+        const T dx1 = iter.x(1) + T(0.3);
+        iter.cost_unscaled = T(3.0) * dx0 * dx0 + T(2.5) * dx1 * dx1;
+        iter.cost = iter.cost_unscaled;
+
+        iter.g_unscaled(0) = iter.x(0) - prob.p(0);
+        iter.g_unscaled(1) = -T(2.0) * iter.x(1) - T(0.1);
+        iter.g_unscaled(2) = -T(0.2);
+        iter.g_unscaled(3) = -T(0.3);
+        if constexpr (IncludeNonlinearObstacle) {
+            iter.g_unscaled(4) = T(2.0) * iter.x(0) * iter.x(0) - iter.x(1) - T(0.15);
+        }
+        iter.g_true = iter.g_unscaled;
+        iter.g_val = iter.g_unscaled;
+        iter.f_resid.setZero();
+    }
+
+    template <typename T, int NCGen>
+    static void fill_common_cost_derivatives(const StageIterate<T, NX, NU, NC>& iter,
+        StageLinearization<T, NX, NU, NC, NCGen>& lin, bool is_terminal)
+    {
+        lin.q(0) = T(6.0) * (iter.x(0) - T(0.8));
+        lin.q(1) = T(5.0) * (iter.x(1) + T(0.3));
+        lin.Q.setZero();
+        lin.Q(0, 0) = T(6.0);
+        lin.Q(1, 1) = T(5.0);
+        lin.H.setZero();
+        if (is_terminal) {
+            lin.r.setZero();
+            lin.R.setZero();
+        } else {
+            lin.r(0) = T(0.8) * iter.u(0);
+            lin.r(1) = T(1.2) * iter.u(1);
+            lin.R.setZero();
+            lin.R(0, 0) = T(0.8);
+            lin.R(1, 1) = T(1.2);
+        }
+    }
+};
+
+template <bool UseBoxExtraction, bool IncludeNonlinearObstacle> struct BoxExtractionParityModel;
+
+template <bool IncludeNonlinearObstacle>
+struct BoxExtractionParityModel<false, IncludeNonlinearObstacle>
+    : BoxExtractionParityBase<false, IncludeNonlinearObstacle> {
+    using Base = BoxExtractionParityBase<false, IncludeNonlinearObstacle>;
+    using Base::NC;
+    using Base::NP;
+    using Base::NU;
+    using Base::NX;
+
+    static constexpr std::uint64_t model_fingerprint
+        = IncludeNonlinearObstacle ? 0x9911223344556677ull : 0x8811223344556677ull;
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setIdentity();
+        lin.A(0, 1) = T(0.9) * dt;
+        lin.A(1, 0) = -T(0.2) * dt;
+        lin.B.setZero();
+        lin.B(0, 0) = dt;
+        lin.B(1, 1) = dt;
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        Base::fill_common_cost_derivatives(iter, lin, false);
+        if constexpr (Mode == 1 && IncludeNonlinearObstacle) {
+            lin.Q(0, 0) += T(4.0) * iter.lam(4);
+        }
+        lin.C.setZero();
+        lin.D.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.C(1, 1) = T(-2.0);
+        lin.D(2, 0) = T(1.5);
+        lin.D(3, 1) = T(-1.0);
+        if constexpr (IncludeNonlinearObstacle) {
+            lin.C(4, 0) = T(4.0) * iter.x(0);
+            lin.C(4, 1) = T(-1.0);
+        }
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        Base::fill_common_cost_derivatives(iter, lin, true);
+        if constexpr (Mode == 1 && IncludeNonlinearObstacle) {
+            lin.Q(0, 0) += T(4.0) * iter.lam(4);
+        }
+        lin.C.setZero();
+        lin.D.setZero();
+        lin.C(0, 0) = T(1.0);
+        lin.C(1, 1) = T(-2.0);
+        if constexpr (IncludeNonlinearObstacle) {
+            lin.C(4, 0) = T(4.0) * iter.x(0);
+            lin.C(4, 1) = T(-1.0);
+        }
+    }
+};
+
+template <bool IncludeNonlinearObstacle>
+struct BoxExtractionParityModel<true, IncludeNonlinearObstacle>
+    : BoxExtractionParityBase<true, IncludeNonlinearObstacle> {
+    using Base = BoxExtractionParityBase<true, IncludeNonlinearObstacle>;
+    using Base::NC;
+    using Base::NP;
+    using Base::NU;
+    using Base::NX;
+
+    static const int NC_BOX = 4;
+    static const int NC_GEN = IncludeNonlinearObstacle ? 1 : 0;
+    static constexpr std::uint64_t model_fingerprint
+        = IncludeNonlinearObstacle ? 0x9911223344556677ull : 0x8811223344556677ull;
+
+    static constexpr std::array<ConstraintRowMeta, NC> make_row_meta()
+    {
+        if constexpr (IncludeNonlinearObstacle) {
+            return { {
+                ConstraintRowMeta { ConstraintRowKind::BOX_STATE, 0, 1.0 },
+                ConstraintRowMeta { ConstraintRowKind::BOX_STATE, 1, -2.0 },
+                ConstraintRowMeta { ConstraintRowKind::BOX_CONTROL, 0, 1.5 },
+                ConstraintRowMeta { ConstraintRowKind::BOX_CONTROL, 1, -1.0 },
+                ConstraintRowMeta { ConstraintRowKind::GENERAL, 0, 0.0 },
+            } };
+        } else {
+            return { {
+                ConstraintRowMeta { ConstraintRowKind::BOX_STATE, 0, 1.0 },
+                ConstraintRowMeta { ConstraintRowKind::BOX_STATE, 1, -2.0 },
+                ConstraintRowMeta { ConstraintRowKind::BOX_CONTROL, 0, 1.5 },
+                ConstraintRowMeta { ConstraintRowKind::BOX_CONTROL, 1, -1.0 },
+            } };
+        }
+    }
+    static constexpr std::array<ConstraintRowMeta, NC> constraint_row_meta = make_row_meta();
+
+    template <typename T>
+    static void eval_dynamics_linearization(const StageIterate<T, NX, NU, NC>& /*iter*/,
+        const StageProblemData<T, NC, NP>& /*prob*/, IntegratorType /*type*/, double dt,
+        StageLinearization<T, NX, NU, NC, NC_GEN>& lin)
+    {
+        lin.A.setIdentity();
+        lin.A(0, 1) = T(0.9) * dt;
+        lin.A(1, 0) = -T(0.2) * dt;
+        lin.B.setZero();
+        lin.B(0, 0) = dt;
+        lin.B(1, 1) = dt;
+    }
+
+    template <typename T, int Mode>
+    static void eval_stage_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC, NC_GEN>& lin)
+    {
+        Base::fill_common_cost_derivatives(iter, lin, false);
+        if constexpr (Mode == 1 && IncludeNonlinearObstacle) {
+            lin.Q(0, 0) += T(4.0) * iter.lam(4);
+        }
+        if constexpr (IncludeNonlinearObstacle) {
+            lin.C.setZero();
+            lin.D.setZero();
+            lin.C(0, 0) = T(4.0) * iter.x(0);
+            lin.C(0, 1) = T(-1.0);
+        }
+    }
+
+    template <typename T, int Mode>
+    static void eval_terminal_linearization(const StageIterate<T, NX, NU, NC>& iter,
+        const StageProblemData<T, NC, NP>& /*prob*/, StageLinearization<T, NX, NU, NC, NC_GEN>& lin)
+    {
+        lin.A.setZero();
+        lin.B.setZero();
+        Base::fill_common_cost_derivatives(iter, lin, true);
+        if constexpr (Mode == 1 && IncludeNonlinearObstacle) {
+            lin.Q(0, 0) += T(4.0) * iter.lam(4);
+        }
+        if constexpr (IncludeNonlinearObstacle) {
+            lin.C.setZero();
+            lin.D.setZero();
+            lin.C(0, 0) = T(4.0) * iter.x(0);
+            lin.C(0, 1) = T(-1.0);
+        }
+    }
+};
+
+template <bool IncludeNonlinearObstacle>
+void verify_box_vs_dense_parity(const SolverConfig& cfg, bool test_snapshot_roundtrip = false)
+{
+    constexpr int N = 8;
+    constexpr int MAX_N = 10;
+    using DenseModel = BoxExtractionParityModel<false, IncludeNonlinearObstacle>;
+    using BoxModel = BoxExtractionParityModel<true, IncludeNonlinearObstacle>;
+
+    MiniSolver<DenseModel, MAX_N> dense_solver(N, Backend::CPU_SERIAL, cfg);
+    MiniSolver<BoxModel, MAX_N> box_solver(N, Backend::CPU_SERIAL, cfg);
+
+    auto configure_case = [&](auto& s) {
+        ASSERT_EQ(s.set_dt(0.1), ApiStatus::OK);
+        ASSERT_EQ(s.set_initial_state({ -0.20, 0.60 }), ApiStatus::OK);
+        for (int k = 0; k <= N; ++k) {
+            ASSERT_EQ(s.set_parameter(k, "p_ub", 0.35), ApiStatus::OK);
+            ASSERT_EQ(s.set_parameter(k, "p_l1", 18.0), ApiStatus::OK);
+            ASSERT_EQ(s.set_parameter(k, "p_l2", 35.0), ApiStatus::OK);
+            if (k < N) {
+                ASSERT_EQ(s.set_control_guess(k, 0, 0.85), ApiStatus::OK);
+                ASSERT_EQ(s.set_control_guess(k, 1, -1.50), ApiStatus::OK);
+            }
+        }
+        s.rollout_dynamics();
+    };
+
+    configure_case(dense_solver);
+    configure_case(box_solver);
+
+    const SolverStatus st_dense = dense_solver.solve();
+    const SolverStatus st_box = box_solver.solve();
+    const SolverInfo& info_dense = dense_solver.get_info();
+    const SolverInfo& info_box = box_solver.get_info();
+
+    EXPECT_EQ(st_dense, SolverStatus::OPTIMAL);
+    EXPECT_EQ(st_box, st_dense);
+    EXPECT_EQ(info_box.iterations, info_dense.iterations);
+    EXPECT_EQ(info_box.soc_attempt_count, info_dense.soc_attempt_count);
+    EXPECT_EQ(info_box.soc_accept_count, info_dense.soc_accept_count);
+    EXPECT_EQ(info_box.restoration_attempt_count, info_dense.restoration_attempt_count);
+    EXPECT_NEAR(info_box.unscaled_primal_inf, info_dense.unscaled_primal_inf, 1e-13);
+    EXPECT_NEAR(info_box.dual_inf, info_dense.dual_inf, 1e-12);
+
+    for (int k = 0; k <= N; ++k) {
+        for (int i = 0; i < DenseModel::NX; ++i) {
+            EXPECT_NEAR(box_solver.get_state(k, i), dense_solver.get_state(k, i), 1e-13);
+        }
+        if (k < N) {
+            for (int i = 0; i < DenseModel::NU; ++i) {
+                EXPECT_NEAR(box_solver.get_control(k, i), dense_solver.get_control(k, i), 1e-13);
+            }
+        }
+        for (int i = 0; i < DenseModel::NC; ++i) {
+            EXPECT_NEAR(box_solver.get_slack(k, i), dense_solver.get_slack(k, i), 1e-12);
+            EXPECT_NEAR(box_solver.get_dual(k, i), dense_solver.get_dual(k, i), 1e-12);
+            EXPECT_NEAR(
+                box_solver.get_constraint_val(k, i), dense_solver.get_constraint_val(k, i), 1e-13);
+        }
+    }
+
+    if (test_snapshot_roundtrip) {
+        const char* snap_path = "box_extraction_parity_test.msnap";
+        const auto snap = SolverSnapshotIO<BoxModel, MAX_N>::capture_snapshot(box_solver);
+        ASSERT_TRUE((SolverSnapshotIO<BoxModel, MAX_N>::save_snapshot(snap_path, snap)));
+        MiniSolver<BoxModel, MAX_N> loaded_solver(1, Backend::CPU_SERIAL);
+        ASSERT_TRUE((SolverSnapshotIO<BoxModel, MAX_N>::load_case(snap_path, loaded_solver)));
+        std::remove(snap_path);
+        for (int k = 0; k <= N; ++k) {
+            for (int i = 0; i < DenseModel::NC; ++i) {
+                EXPECT_DOUBLE_EQ(loaded_solver.get_slack(k, i), box_solver.get_slack(k, i));
+                EXPECT_DOUBLE_EQ(loaded_solver.get_dual(k, i), box_solver.get_dual(k, i));
+            }
+        }
+    }
+}
+
+} // namespace
+
+TEST(RiccatiTest, ExtractedBoxBoundsMatchGenericDenseKernelBitIdentically)
+{
+    SolverConfig mehrotra_filter;
+    mehrotra_filter.print_level = PrintLevel::NONE;
+    mehrotra_filter.integrator = IntegratorType::EULER_EXPLICIT;
+    mehrotra_filter.barrier_strategy = BarrierStrategy::MEHROTRA;
+    mehrotra_filter.line_search_type = LineSearchType::FILTER;
+    mehrotra_filter.enable_soc = true;
+    mehrotra_filter.hessian_approximation = HessianApproximation::EXACT;
+    mehrotra_filter.tol_con = 1e-6;
+    mehrotra_filter.tol_dual = 1e-6;
+
+    // 1. Box-only model (NC_GEN == 0) + snapshot round-trip
+    verify_box_vs_dense_parity<false>(mehrotra_filter, true);
+
+    // 2. Box-only model under combined objective + ROW_INF_NORM constraint scaling & MERIT LS
+    SolverConfig scaled_merit = mehrotra_filter;
+    scaled_merit.line_search_type = LineSearchType::MERIT;
+    scaled_merit.problem_scaling = ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
+    verify_box_vs_dense_parity<false>(scaled_merit, false);
+
+    // 3. Mixed box + curved nonlinear obstacle (NC_BOX = 4, NC_GEN = 1) with SOC & scaling
+    verify_box_vs_dense_parity<true>(mehrotra_filter, true);
+    SolverConfig scaled_mixed_filter = mehrotra_filter;
+    scaled_mixed_filter.problem_scaling = ProblemScalingMethod::OBJECTIVE_CONSTRAINT_SCALING;
+    verify_box_vs_dense_parity<true>(scaled_mixed_filter, false);
 }

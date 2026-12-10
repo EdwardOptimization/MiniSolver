@@ -70,9 +70,23 @@ template <typename ModelType, typename IterStage, typename ProbStage, typename L
     typename RicStage, typename AffStep = AffineSlackDual<double, IterStage::NC>>
 void compute_barrier_rhs_from_sigma(const IterStage& iter, const ProbStage& prob,
     const LinStage& lin, RicStage& ric, double mu, const SolverConfig& config,
-    const AffStep* aff_step = nullptr)
+    const AffStep* aff_step = nullptr, bool is_terminal = false)
 {
-    MSVec<double, IterStage::NC> grad_mod;
+    ric.q_bar = lin.q;
+    ric.r_bar = lin.r;
+
+    if constexpr (IterStage::NC == 0) {
+        (void)iter;
+        (void)prob;
+        (void)mu;
+        (void)config;
+        (void)aff_step;
+        (void)is_terminal;
+        return;
+    }
+
+    const bool row_scaled = detail::constraint_row_scaling_active(config);
+    MSVec<double, LinStage::NC_GEN> grad_mod_gen;
 
     for (int i = 0; i < IterStage::NC; ++i) {
         double s_i = iter.s(i);
@@ -89,11 +103,12 @@ void compute_barrier_rhs_from_sigma(const IterStage& iter, const ProbStage& prob
         }
 
         const double g_val_i = iter.g_val(i);
+        double grad_mod_i = 0.0;
 
         if (detail::hard_constraint_row<ModelType>(i)) {
             double r_eq = g_val_i + s_i;
             const double term2 = r_y / s_i;
-            grad_mod(i) = sigma_val * r_eq - term2 + lam_i;
+            grad_mod_i = sigma_val * r_eq - term2 + lam_i;
         } else if (detail::active_l1_soft_constraint<ModelType>(prob, i, config)) {
             const double w = prob.l1_weight(i);
             double soft_s_i = iter.soft_s(i);
@@ -117,32 +132,62 @@ void compute_barrier_rhs_from_sigma(const IterStage& iter, const ProbStage& prob
             }
 
             double term_correction = r_eq - r_y / lam_i + r_z / soft_denom_i;
-            grad_mod(i) = lam_i + sigma_val * term_correction;
+            grad_mod_i = lam_i + sigma_val * term_correction;
         } else {
             const double w = detail::effective_l2_soft_weight<ModelType>(prob, i, config);
             double r_prim_L2 = g_val_i + s_i - lam_i / w;
             const double term2 = sigma_val * (r_y / lam_i);
-            grad_mod(i) = sigma_val * r_prim_L2 - term2 + lam_i;
+            grad_mod_i = sigma_val * r_prim_L2 - term2 + lam_i;
+        }
+
+        if constexpr (detail::model_nc_box_v<ModelType> > 0) {
+            const ConstraintRowMeta meta = detail::constraint_row_meta<ModelType>(i);
+            if (meta.kind == ConstraintRowKind::BOX_STATE) {
+                const double c = detail::effective_box_coeff(meta, i, prob, row_scaled);
+                ric.q_bar(meta.index) += c * grad_mod_i;
+            } else if (meta.kind == ConstraintRowKind::BOX_CONTROL) {
+                if (!is_terminal) {
+                    const double c = detail::effective_box_coeff(meta, i, prob, row_scaled);
+                    ric.r_bar(meta.index) += c * grad_mod_i;
+                }
+            } else {
+                if constexpr (LinStage::NC_GEN > 0) {
+                    grad_mod_gen(meta.index) = grad_mod_i;
+                }
+            }
+        } else {
+            (void)row_scaled;
+            (void)is_terminal;
+            if constexpr (LinStage::NC_GEN > 0) {
+                grad_mod_gen(i) = grad_mod_i;
+            }
         }
     }
 
+    if constexpr (LinStage::NC_GEN > 0) {
 #ifdef USE_CUSTOM_MATRIX
-    ric.q_bar = lin.q;
-    MatOps::mult_add_transA_v(ric.q_bar, lin.C, grad_mod);
-
-    ric.r_bar = lin.r;
-    MatOps::mult_add_transA_v(ric.r_bar, lin.D, grad_mod);
+        MatOps::mult_add_transA_v(ric.q_bar, lin.C, grad_mod_gen);
+        MatOps::mult_add_transA_v(ric.r_bar, lin.D, grad_mod_gen);
 #else
-    ric.q_bar.noalias() = lin.q + lin.C.transpose() * grad_mod;
-    ric.r_bar.noalias() = lin.r + lin.D.transpose() * grad_mod;
+        ric.q_bar.noalias() += lin.C.transpose() * grad_mod_gen;
+        ric.r_bar.noalias() += lin.D.transpose() * grad_mod_gen;
 #endif
+    }
 }
 
 template <typename ModelType, typename IterStage, typename ProbStage, typename LinStage,
     typename RicStage, typename AffStep = AffineSlackDual<double, IterStage::NC>>
 void compute_barrier_derivatives(const IterStage& iter, const ProbStage& prob, const LinStage& lin,
-    RicStage& ric, double mu, const SolverConfig& config, const AffStep* aff_step = nullptr)
+    RicStage& ric, double mu, const SolverConfig& config, const AffStep* aff_step = nullptr,
+    bool is_terminal = false)
 {
+    ric.Q_bar = lin.Q;
+    ric.R_bar = lin.R;
+    ric.H_bar = lin.H;
+
+    const bool row_scaled = detail::constraint_row_scaling_active(config);
+    MSVec<double, LinStage::NC_GEN> sigma_gen;
+
     for (int i = 0; i < IterStage::NC; ++i) {
         double s_i = iter.s(i);
         double lam_i = iter.lam(i);
@@ -177,40 +222,90 @@ void compute_barrier_derivatives(const IterStage& iter, const ProbStage& prob, c
         }
 
         ric.sigma(i) = sigma_val;
+
+        if constexpr (detail::model_nc_box_v<ModelType> > 0) {
+            const ConstraintRowMeta meta = detail::constraint_row_meta<ModelType>(i);
+            if (meta.kind == ConstraintRowKind::BOX_STATE) {
+                const double c = detail::effective_box_coeff(meta, i, prob, row_scaled);
+                ric.Q_bar(meta.index, meta.index) += sigma_val * (c * c);
+            } else if (meta.kind == ConstraintRowKind::BOX_CONTROL) {
+                if (!is_terminal) {
+                    const double c = detail::effective_box_coeff(meta, i, prob, row_scaled);
+                    ric.R_bar(meta.index, meta.index) += sigma_val * (c * c);
+                }
+            } else {
+                if constexpr (LinStage::NC_GEN > 0) {
+                    sigma_gen(meta.index) = sigma_val;
+                }
+            }
+        } else {
+            (void)row_scaled;
+            if constexpr (LinStage::NC_GEN > 0) {
+                sigma_gen(i) = sigma_val;
+            }
+        }
     }
 
+    if constexpr (LinStage::NC_GEN > 0) {
 #ifdef USE_CUSTOM_MATRIX
-    ric.Q_bar = lin.Q;
-    MatOps::weighted_mult_add_transA(ric.Q_bar, lin.C, ric.sigma, lin.C);
-
-    ric.R_bar = lin.R;
-    MatOps::weighted_mult_add_transA(ric.R_bar, lin.D, ric.sigma, lin.D);
-
-    ric.H_bar = lin.H;
-    MatOps::weighted_mult_add_transA(ric.H_bar, lin.D, ric.sigma, lin.C);
+        MatOps::weighted_mult_add_transA(ric.Q_bar, lin.C, sigma_gen, lin.C);
+        MatOps::weighted_mult_add_transA(ric.R_bar, lin.D, sigma_gen, lin.D);
+        MatOps::weighted_mult_add_transA(ric.H_bar, lin.D, sigma_gen, lin.C);
 #else
-    MSDiag<double, IterStage::NC> SigmaMat(ric.sigma);
+        MSDiag<double, LinStage::NC_GEN> SigmaMat(sigma_gen);
 
-    MSMat<double, IterStage::NC, IterStage::NX> tempC = SigmaMat * lin.C;
-    MSMat<double, IterStage::NC, IterStage::NU> tempD = SigmaMat * lin.D;
+        MSMat<double, LinStage::NC_GEN, IterStage::NX> tempC = SigmaMat * lin.C;
+        MSMat<double, LinStage::NC_GEN, IterStage::NU> tempD = SigmaMat * lin.D;
 
-    ric.Q_bar.noalias() = lin.Q + lin.C.transpose() * tempC;
-    ric.R_bar.noalias() = lin.R + lin.D.transpose() * tempD;
-    ric.H_bar.noalias() = lin.H + lin.D.transpose() * tempC;
+        ric.Q_bar.noalias() += lin.C.transpose() * tempC;
+        ric.R_bar.noalias() += lin.D.transpose() * tempD;
+        ric.H_bar.noalias() += lin.D.transpose() * tempC;
 #endif
+    }
 
-    compute_barrier_rhs_from_sigma<ModelType>(iter, prob, lin, ric, mu, config, aff_step);
+    compute_barrier_rhs_from_sigma<ModelType>(
+        iter, prob, lin, ric, mu, config, aff_step, is_terminal);
 }
 
 template <typename ModelType, typename IterStage, typename ProbStage, typename LinStage,
     typename DirStage, typename AffStep = DirStage>
 void recover_dual_search_directions(const IterStage& iter, const ProbStage& prob,
     const LinStage& lin, DirStage& dir, double mu, const SolverConfig& config,
-    const AffStep* aff_step = nullptr)
+    const AffStep* aff_step = nullptr, bool is_terminal = false)
 {
-    MSVec<double, IterStage::NC> constraint_step = lin.C * dir.dx + lin.D * dir.du;
+    MSVec<double, LinStage::NC_GEN> gen_constraint_step;
+    if constexpr (LinStage::NC_GEN > 0) {
+        gen_constraint_step.noalias() = lin.C * dir.dx;
+        if (!is_terminal) {
+            MatOps::mult_add(gen_constraint_step, lin.D, dir.du);
+        }
+    }
+    const bool row_scaled = detail::constraint_row_scaling_active(config);
 
     for (int i = 0; i < IterStage::NC; ++i) {
+        double cstep_i = 0.0;
+        if constexpr (detail::model_nc_box_v<ModelType> > 0) {
+            const ConstraintRowMeta meta = detail::constraint_row_meta<ModelType>(i);
+            if (meta.kind == ConstraintRowKind::BOX_STATE) {
+                cstep_i
+                    = detail::effective_box_coeff(meta, i, prob, row_scaled) * dir.dx(meta.index);
+            } else if (meta.kind == ConstraintRowKind::BOX_CONTROL) {
+                if (!is_terminal) {
+                    cstep_i = detail::effective_box_coeff(meta, i, prob, row_scaled)
+                        * dir.du(meta.index);
+                }
+            } else {
+                if constexpr (LinStage::NC_GEN > 0) {
+                    cstep_i = gen_constraint_step(meta.index);
+                }
+            }
+        } else {
+            (void)row_scaled;
+            if constexpr (LinStage::NC_GEN > 0) {
+                cstep_i = gen_constraint_step(i);
+            }
+        }
+
         double s_i = iter.s(i);
         if (s_i < config.min_barrier_slack) {
             s_i = config.min_barrier_slack;
@@ -229,9 +324,9 @@ void recover_dual_search_directions(const IterStage& iter, const ProbStage& prob
 
         if (detail::hard_constraint_row<ModelType>(i)) {
             double r_prim = g_val_i + s_i;
-            double term_rhs = -r_y + lam_i * (r_prim + constraint_step(i));
+            double term_rhs = -r_y + lam_i * (r_prim + cstep_i);
             dir.dlam(i) = (1.0 / s_i) * term_rhs;
-            dir.ds(i) = -r_prim - constraint_step(i);
+            dir.ds(i) = -r_prim - cstep_i;
             dir.dsoft_s(i) = 0.0;
         } else if (detail::active_l1_soft_constraint<ModelType>(prob, i, config)) {
             const double w = prob.l1_weight(i);
@@ -259,7 +354,7 @@ void recover_dual_search_directions(const IterStage& iter, const ProbStage& prob
 
             double eff_r = r_eq - r_y / lam_i + r_z / soft_denom_i;
 
-            double dlam = sigma_val * (constraint_step(i) + eff_r);
+            double dlam = sigma_val * (cstep_i + eff_r);
             dir.dlam(i) = dlam;
 
             dir.dsoft_s(i) = -(r_z - soft_s_i * dlam) / soft_denom_i;
@@ -267,10 +362,10 @@ void recover_dual_search_directions(const IterStage& iter, const ProbStage& prob
         } else {
             const double w = detail::effective_l2_soft_weight<ModelType>(prob, i, config);
             double r_prim_L2 = g_val_i + s_i - lam_i / w;
-            double term_rhs = -r_y + lam_i * (r_prim_L2 + constraint_step(i));
+            double term_rhs = -r_y + lam_i * (r_prim_L2 + cstep_i);
             double factor = 1.0 / (s_i + lam_i / w);
             dir.dlam(i) = factor * term_rhs;
-            dir.ds(i) = -r_prim_L2 - constraint_step(i) + dir.dlam(i) / w;
+            dir.ds(i) = -r_prim_L2 - cstep_i + dir.dlam(i) / w;
             dir.dsoft_s(i) = 0.0;
         }
     }
@@ -385,7 +480,7 @@ LinearSolveResult cpu_serial_factor_and_solve(const IterArray& traj, const ProbA
     for (int k = 0; k <= N; ++k) {
         const AffStep* aff_step = affine_dir ? &((*affine_dir)[k]) : nullptr;
         compute_barrier_derivatives<ModelType>(
-            traj[k], prob_stages[k], lin[k], ws.stages[k], mu, config, aff_step);
+            traj[k], prob_stages[k], lin[k], ws.stages[k], mu, config, aff_step, k == N);
     }
 
     MSVec<double, NX> Vx = ws.stages[N].q_bar;
@@ -651,13 +746,13 @@ LinearSolveResult cpu_serial_factor_and_solve(const IterArray& traj, const ProbA
 
         const AffStep* aff_step = affine_dir ? &((*affine_dir)[k]) : nullptr;
         recover_dual_search_directions<ModelType>(
-            traj[k], prob_stages[k], l, dir_out[k], mu, config, aff_step);
+            traj[k], prob_stages[k], l, dir_out[k], mu, config, aff_step, false);
     }
 
     dir_out[N].du.setZero();
     const AffStep* aff_step_N = affine_dir ? &((*affine_dir)[N]) : nullptr;
     recover_dual_search_directions<ModelType>(
-        traj[N], prob_stages[N], lin[N], dir_out[N], mu, config, aff_step_N);
+        traj[N], prob_stages[N], lin[N], dir_out[N], mu, config, aff_step_N, true);
 
     ws.has_valid_factors = true;
     ws.factored_horizon = N;
@@ -682,7 +777,7 @@ LinearSolveResult cpu_serial_solve_with_factors(const IterArray& traj, const Pro
     for (int k = 0; k <= N; ++k) {
         const AffStep* aff_step = affine_dir ? &((*affine_dir)[k]) : nullptr;
         compute_barrier_rhs_from_sigma<ModelType>(
-            traj[k], prob_stages[k], lin[k], ws.stages[k], mu, config, aff_step);
+            traj[k], prob_stages[k], lin[k], ws.stages[k], mu, config, aff_step, k == N);
     }
 
     MSVec<double, NX> Vx = ws.stages[N].q_bar;
@@ -733,13 +828,13 @@ LinearSolveResult cpu_serial_solve_with_factors(const IterArray& traj, const Pro
 
         const AffStep* aff_step = affine_dir ? &((*affine_dir)[k]) : nullptr;
         recover_dual_search_directions<ModelType>(
-            traj[k], prob_stages[k], l, dir_out[k], mu, config, aff_step);
+            traj[k], prob_stages[k], l, dir_out[k], mu, config, aff_step, false);
     }
 
     dir_out[N].du.setZero();
     const AffStep* aff_step_N = affine_dir ? &((*affine_dir)[N]) : nullptr;
     recover_dual_search_directions<ModelType>(
-        traj[N], prob_stages[N], lin[N], dir_out[N], mu, config, aff_step_N);
+        traj[N], prob_stages[N], lin[N], dir_out[N], mu, config, aff_step_N, true);
 
     return { true, ws.last_factor_result.degraded_step, 0 };
 }
@@ -764,25 +859,54 @@ LinearSolveResult cpu_serial_solve_soc_ipopt(const IterArray& active_traj,
     constexpr int NX = ModelType::NX;
     constexpr int NU = ModelType::NU;
     constexpr int NC = ModelType::NC;
+    using LinStage = typename LinArray::value_type;
     const double one_minus_alpha = 1.0 - soc_alpha;
+    const bool row_scaled = detail::constraint_row_scaling_active(config);
 
     for (int k = 0; k <= N; ++k) {
         auto& ric = ws.stages[k];
-        MSVec<double, NC> grad_mod;
+        ric.q_bar.setZero();
+        ric.r_bar.setZero();
+        const bool is_terminal = (k == N);
+        MSVec<double, LinStage::NC_GEN> grad_mod_gen;
         for (int i = 0; i < NC; ++i) {
             const double delta_r = compute_ipopt_soc_curvature_residual_row<ModelType>(
                 active_traj[k], trial_traj[k], prob_stages[k], soc_alpha, config, i);
-            grad_mod(i) = ric.sigma(i) * delta_r;
+            const double grad_mod_i = ric.sigma(i) * delta_r;
+
+            if constexpr (detail::model_nc_box_v<ModelType> > 0) {
+                const ConstraintRowMeta meta = detail::constraint_row_meta<ModelType>(i);
+                if (meta.kind == ConstraintRowKind::BOX_STATE) {
+                    const double c
+                        = detail::effective_box_coeff(meta, i, prob_stages[k], row_scaled);
+                    ric.q_bar(meta.index) += c * grad_mod_i;
+                } else if (meta.kind == ConstraintRowKind::BOX_CONTROL) {
+                    if (!is_terminal) {
+                        const double c
+                            = detail::effective_box_coeff(meta, i, prob_stages[k], row_scaled);
+                        ric.r_bar(meta.index) += c * grad_mod_i;
+                    }
+                } else {
+                    if constexpr (LinStage::NC_GEN > 0) {
+                        grad_mod_gen(meta.index) = grad_mod_i;
+                    }
+                }
+            } else {
+                (void)is_terminal;
+                if constexpr (LinStage::NC_GEN > 0) {
+                    grad_mod_gen(i) = grad_mod_i;
+                }
+            }
         }
+        if constexpr (LinStage::NC_GEN > 0) {
 #ifdef USE_CUSTOM_MATRIX
-        ric.q_bar.setZero();
-        MatOps::mult_add_transA_v(ric.q_bar, lin[k].C, grad_mod);
-        ric.r_bar.setZero();
-        MatOps::mult_add_transA_v(ric.r_bar, lin[k].D, grad_mod);
+            MatOps::mult_add_transA_v(ric.q_bar, lin[k].C, grad_mod_gen);
+            MatOps::mult_add_transA_v(ric.r_bar, lin[k].D, grad_mod_gen);
 #else
-        ric.q_bar.noalias() = lin[k].C.transpose() * grad_mod;
-        ric.r_bar.noalias() = lin[k].D.transpose() * grad_mod;
+            ric.q_bar.noalias() += lin[k].C.transpose() * grad_mod_gen;
+            ric.r_bar.noalias() += lin[k].D.transpose() * grad_mod_gen;
 #endif
+        }
     }
 
     MSVec<double, NX> Vx = ws.stages[N].q_bar;
@@ -837,19 +961,49 @@ LinearSolveResult cpu_serial_solve_soc_ipopt(const IterArray& active_traj,
             du_curv.setZero();
         }
 
-        const MSVec<double, NC> cstep = l.C * dx_curv + l.D * du_curv;
+        const bool is_terminal = (k == N);
+        MSVec<double, LinStage::NC_GEN> cstep_gen;
+        if constexpr (LinStage::NC_GEN > 0) {
+            cstep_gen.noalias() = l.C * dx_curv;
+            if (!is_terminal) {
+                MatOps::mult_add(cstep_gen, l.D, du_curv);
+            }
+        }
         MSVec<double, NC> ds_curv;
         MSVec<double, NC> dlam_curv;
         MSVec<double, NC> dsoft_s_curv;
 
         for (int i = 0; i < NC; ++i) {
+            double cstep_i = 0.0;
+            if constexpr (detail::model_nc_box_v<ModelType> > 0) {
+                const ConstraintRowMeta meta = detail::constraint_row_meta<ModelType>(i);
+                if (meta.kind == ConstraintRowKind::BOX_STATE) {
+                    cstep_i = detail::effective_box_coeff(meta, i, prob, row_scaled)
+                        * dx_curv(meta.index);
+                } else if (meta.kind == ConstraintRowKind::BOX_CONTROL) {
+                    if (!is_terminal) {
+                        cstep_i = detail::effective_box_coeff(meta, i, prob, row_scaled)
+                            * du_curv(meta.index);
+                    }
+                } else {
+                    if constexpr (LinStage::NC_GEN > 0) {
+                        cstep_i = cstep_gen(meta.index);
+                    }
+                }
+            } else {
+                (void)row_scaled;
+                if constexpr (LinStage::NC_GEN > 0) {
+                    cstep_i = cstep_gen(i);
+                }
+            }
+
             const double delta_r = compute_ipopt_soc_curvature_residual_row<ModelType>(
                 active, trial, prob, soc_alpha, config, i);
-            const double dlam_i = ric.sigma(i) * (cstep(i) + delta_r);
+            const double dlam_i = ric.sigma(i) * (cstep_i + delta_r);
             dlam_curv(i) = dlam_i;
 
             if (detail::hard_constraint_row<ModelType>(i)) {
-                ds_curv(i) = -delta_r - cstep(i);
+                ds_curv(i) = -delta_r - cstep_i;
                 dsoft_s_curv(i) = 0.0;
             } else if (detail::active_l1_soft_constraint<ModelType>(prob, i, config)) {
                 const double w = prob.l1_weight(i);
@@ -867,10 +1021,10 @@ LinearSolveResult cpu_serial_solve_soc_ipopt(const IterArray& active_traj,
                 const double soft_denom_i = detail::l1_soft_stationarity_denominator<ModelType>(
                     prob, i, soft_s_i, soft_dual_i);
                 dsoft_s_curv(i) = (soft_s_i / soft_denom_i) * dlam_i;
-                ds_curv(i) = -delta_r - cstep(i) + dsoft_s_curv(i);
+                ds_curv(i) = -delta_r - cstep_i + dsoft_s_curv(i);
             } else {
                 const double w = detail::effective_l2_soft_weight<ModelType>(prob, i, config);
-                ds_curv(i) = -delta_r - cstep(i) + dlam_i / w;
+                ds_curv(i) = -delta_r - cstep_i + dlam_i / w;
                 dsoft_s_curv(i) = 0.0;
             }
         }

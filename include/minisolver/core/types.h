@@ -379,12 +379,32 @@ template <typename T, int _NX, int _NU, int _NC> struct StageIterate {
 };
 
 // =============================================================================
+// Compile-Time Constraint Row Classification Metadata
+//
+// Preserves user-declared constraint ordering [0, NC) across StageIterate,
+// StageProblemData, StageDirection, and SolverSnapshotIO while allowing
+// StageLinearization::C and D to store only general (coupled/nonlinear) rows.
+// =============================================================================
+enum class ConstraintRowKind : std::uint8_t {
+    GENERAL = 0,
+    BOX_STATE = 1,
+    BOX_CONTROL = 2,
+};
+
+struct ConstraintRowMeta {
+    ConstraintRowKind kind = ConstraintRowKind::GENERAL;
+    int index = 0; // state idx (BOX_STATE), control idx (BOX_CONTROL), or C/D row idx (GENERAL)
+    double coeff = 0.0; // compile-time raw derivative d(g_row)/d(var) for box rows
+};
+
+// =============================================================================
 // Buffer 3: StageLinearization (1 copy per solver)
 //
 // Contains first- and second-order model derivatives (q, r, Q, R, H, A, B, C, D)
-// evaluated once per outer iteration at the active iterate.
+// evaluated once per outer iteration at the active iterate. Single-variable box
+// bounds use O(1) diagonal/index metadata; C and D hold only _NC_GEN general rows.
 // =============================================================================
-template <typename T, int _NX, int _NU, int _NC> struct StageLinearization {
+template <typename T, int _NX, int _NU, int _NC, int _NC_GEN = _NC> struct StageLinearization {
 #ifdef USE_EIGEN
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 #endif
@@ -392,6 +412,8 @@ template <typename T, int _NX, int _NU, int _NC> struct StageLinearization {
     static constexpr int NX = _NX;
     static constexpr int NU = _NU;
     static constexpr int NC = _NC;
+    static constexpr int NC_GEN = _NC_GEN;
+    static constexpr int NC_BOX = _NC - _NC_GEN;
 
     // --- Cost / Lagrangian Gradients ---
     MSVec<T, _NX> q;
@@ -406,9 +428,9 @@ template <typename T, int _NX, int _NU, int _NC> struct StageLinearization {
     MSMat<T, _NX, _NX> A;
     MSMat<T, _NX, _NU> B;
 
-    // --- Constraint Jacobians ---
-    MSMat<T, _NC, _NX> C;
-    MSMat<T, _NC, _NU> D;
+    // --- General Constraint Jacobians (_NC_GEN rows; 0 rows when all bounds are box) ---
+    MSMat<T, _NC_GEN, _NX> C;
+    MSMat<T, _NC_GEN, _NU> D;
 
     StageLinearization() { set_zero(); }
 

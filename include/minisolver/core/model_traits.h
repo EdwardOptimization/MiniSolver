@@ -5,9 +5,102 @@
 #include <type_traits>
 
 #include "minisolver/core/solver_options.h"
+#include "minisolver/core/types.h"
 
 namespace minisolver {
 namespace detail {
+
+    // Optional compile-time box-bound row classification emitted by MiniModel.py.
+    // Handwritten models without NC_GEN / constraint_row_meta default to NC_GEN = NC.
+    template <typename, typename = void> struct has_constraint_row_meta : std::false_type { };
+
+    template <typename Model>
+    struct has_constraint_row_meta<Model,
+        std::void_t<decltype(Model::NC_GEN), decltype(Model::constraint_row_meta)>>
+        : std::true_type { };
+
+    template <typename Model>
+    inline constexpr bool has_constraint_row_meta_v = has_constraint_row_meta<Model>::value;
+
+    template <typename Model, bool HasMeta = has_constraint_row_meta_v<Model>>
+    struct model_nc_gen_helper {
+        static constexpr int value = Model::NC;
+    };
+
+    template <typename Model> struct model_nc_gen_helper<Model, true> {
+        static constexpr int value = Model::NC_GEN;
+    };
+
+    template <typename Model>
+    inline constexpr int model_nc_gen_v = model_nc_gen_helper<Model>::value;
+
+    template <typename Model>
+    inline constexpr int model_nc_box_v = Model::NC - model_nc_gen_v<Model>;
+
+    template <typename T, typename Model>
+    using ModelStageLinearization
+        = StageLinearization<T, Model::NX, Model::NU, Model::NC, model_nc_gen_v<Model>>;
+
+    template <typename Model> constexpr ConstraintRowMeta constraint_row_meta(int row)
+    {
+        if constexpr (has_constraint_row_meta_v<Model>) {
+            return Model::constraint_row_meta[static_cast<std::size_t>(row)];
+        } else {
+            return ConstraintRowMeta { ConstraintRowKind::GENERAL, row, 0.0 };
+        }
+    }
+
+    template <typename ProbStage>
+    inline double effective_box_coeff(
+        const ConstraintRowMeta& meta, int row, const ProbStage& prob, bool row_scaling_active)
+    {
+        return row_scaling_active ? (meta.coeff * prob.constraint_row_scale(row)) : meta.coeff;
+    }
+
+    template <typename Model, typename LinStage, typename ProbStage, typename DirStage>
+    inline double constraint_jacobian_step(const LinStage& lin, const ProbStage& prob,
+        const DirStage& step, int row, bool row_scaling_active, bool is_terminal)
+    {
+        if constexpr (model_nc_box_v<Model> > 0) {
+            const ConstraintRowMeta meta = constraint_row_meta<Model>(row);
+            if (meta.kind == ConstraintRowKind::BOX_STATE) {
+                return effective_box_coeff(meta, row, prob, row_scaling_active)
+                    * step.dx(meta.index);
+            }
+            if (meta.kind == ConstraintRowKind::BOX_CONTROL) {
+                if (is_terminal) {
+                    return 0.0;
+                }
+                return effective_box_coeff(meta, row, prob, row_scaling_active)
+                    * step.du(meta.index);
+            }
+            double delta = 0.0;
+            if constexpr (LinStage::NC_GEN > 0) {
+                for (int j = 0; j < Model::NX; ++j) {
+                    delta += lin.C(meta.index, j) * step.dx(j);
+                }
+                if (!is_terminal) {
+                    for (int j = 0; j < Model::NU; ++j) {
+                        delta += lin.D(meta.index, j) * step.du(j);
+                    }
+                }
+            }
+            return delta;
+        } else {
+            double delta = 0.0;
+            if constexpr (LinStage::NC_GEN > 0) {
+                for (int j = 0; j < Model::NX; ++j) {
+                    delta += lin.C(row, j) * step.dx(j);
+                }
+                if (!is_terminal) {
+                    for (int j = 0; j < Model::NU; ++j) {
+                        delta += lin.D(row, j) * step.du(j);
+                    }
+                }
+            }
+            return delta;
+        }
+    }
 
     // Optional marker emitted by MiniModel.py. Fused/generated paths are valid only
     // for the integrator used at code-generation time.

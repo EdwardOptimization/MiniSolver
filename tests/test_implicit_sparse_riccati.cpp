@@ -34,8 +34,7 @@ template <typename BaseModel> struct CountingFusedModel : public BaseModel {
 
     template <typename T>
     static void compute_fused_riccati_step(const MSMat<T, BaseModel::NX, BaseModel::NX>& Vxx,
-        const MSVec<T, BaseModel::NX>& Vx,
-        const StageLinearization<T, BaseModel::NX, BaseModel::NU, BaseModel::NC>& lin,
+        const MSVec<T, BaseModel::NX>& Vx, const detail::ModelStageLinearization<T, BaseModel>& lin,
         StageRiccatiWorkspace<T, BaseModel::NX, BaseModel::NU, BaseModel::NC>& ric)
     {
         ++fused_calls;

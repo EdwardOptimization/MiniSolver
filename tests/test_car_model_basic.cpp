@@ -70,9 +70,9 @@ TEST(CarModelBasicTest, CarModelIntegratorEuler)
 TEST(CarModelBasicTest, CostDerivatives)
 {
     // Check if gradients are non-zero where expected
-    StageIterate<double, 4, 2, 5> iter;
-    StageProblemData<double, 5, 13> prob;
-    StageLinearization<double, 4, 2, 5> lin;
+    StageIterate<double, CarModel::NX, CarModel::NU, CarModel::NC> iter;
+    StageProblemData<double, CarModel::NC, CarModel::NP> prob;
+    StageLinearization<double, CarModel::NX, CarModel::NU, CarModel::NC, CarModel::NC_GEN> lin;
 
     iter.x(0) = 5.0; // x
     prob.p(1) = 10.0; // x_ref

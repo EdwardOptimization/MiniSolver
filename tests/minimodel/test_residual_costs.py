@@ -247,8 +247,8 @@ def test_sparse_generated_packets_zero_first_then_assign_nonzero():
     u0, u1 = model.control("u0", "u1")
     model.subject_to(Dot(x0) == u0)
     model.subject_to(Dot(x1) == 0)
-    model.subject_to(x0 <= 1.0)
-    model.subject_to(u1 <= 2.0)
+    model.subject_to(x0 + u0 <= 1.0)
+    model.subject_to(x1 + u1 <= 2.0)
     model.minimize(x0**2 + 0.5 * u1**2)
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -263,8 +263,8 @@ def test_sparse_generated_packets_zero_first_then_assign_nonzero():
         require(text, "ms_lin.H.setZero();")
         require(text, "jac.Jx.setZero();")
         require(text, "jac.Ju.setZero();")
-        reject(text, "ms_lin.C(0,0) = 0;")
-        reject(text, "ms_lin.D(0,0) = 0;")
+        reject(text, "ms_lin.C(0,1) = 0;")
+        reject(text, "ms_lin.D(0,1) = 0;")
         reject(text, "ms_lin.Q(0,1) = 0;")
         reject(text, "ms_lin.R(0,0) = 0;")
         reject(text, "ms_lin.H(0,0) = 0;")
@@ -285,9 +285,10 @@ def test_sparse_generated_packets_zero_first_then_assign_nonzero():
 
             int main() {
                 using Model = minisolver::SparsePacketModel;
+                static_assert(Model::NC_GEN == 2);
                 minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
                 minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
-                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC, Model::NC_GEN> lin;
                 iter.set_zero();
                 prob.set_zero();
                 lin.set_zero();
@@ -299,6 +300,9 @@ def test_sparse_generated_packets_zero_first_then_assign_nonzero():
                 Model::eval_stage_linearization<double, 0>(iter, prob, lin);
                 if (std::abs(lin.C(0,0) - 1.0) > 1e-12) return 1;
                 if (std::abs(lin.C(0,1)) > 1e-12) return 2;
+                if (std::abs(lin.D(0,0) - 1.0) > 1e-12) return 13;
+                if (std::abs(lin.D(0,1)) > 1e-12) return 14;
+                if (std::abs(lin.C(1,1) - 1.0) > 1e-12) return 15;
                 if (std::abs(lin.D(1,1) - 1.0) > 1e-12) return 3;
                 if (std::abs(lin.D(1,0)) > 1e-12) return 4;
                 if (std::abs(lin.Q(0,0) - 2.0) > 1e-12) return 5;
@@ -356,9 +360,10 @@ def test_full_generated_packets_skip_clear():
 
             int main() {
                 using Model = minisolver::FullPacketModel;
+                static_assert(Model::NC == 2 && Model::NC_BOX == 1 && Model::NC_GEN == 1);
                 minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
                 minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
-                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC, Model::NC_GEN> lin;
                 iter.set_zero();
                 prob.set_zero();
                 lin.set_zero();
@@ -384,10 +389,9 @@ def test_full_generated_packets_skip_clear():
                 lin.R.fill(99.0);
                 lin.H.fill(99.0);
                 Model::eval_stage_linearization<double, 1>(iter, prob, lin);
-                if (std::abs(lin.C(0,0) - 1.0) > 1e-12) return 3;
-                if (std::abs(lin.C(0,1)) > 1e-12) return 4;
-                if (std::abs(lin.C(1,1) - 1.0) > 1e-12) return 5;
-                if (std::abs(lin.D(1,0) - 1.0) > 1e-12) return 6;
+                if (std::abs(lin.C(0,0)) > 1e-12) return 3;
+                if (std::abs(lin.C(0,1) - 1.0) > 1e-12) return 5;
+                if (std::abs(lin.D(0,0) - 1.0) > 1e-12) return 6;
                 if (std::abs(lin.D(0,1)) > 1e-12) return 7;
                 if (std::abs(lin.q(0) - 0.6) > 1e-12) return 8;
                 if (std::abs(lin.q(1) + 1.8) > 1e-12) return 9;

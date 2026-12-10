@@ -24,7 +24,7 @@ public:
 
     using IterStage = StageIterate<double, NX, NU, NC>;
     using ProbStage = StageProblemData<double, NC, NP>;
-    using LinStage = StageLinearization<double, NX, NU, NC>;
+    using LinStage = detail::ModelStageLinearization<double, Model>;
     using DirStage = StageDirection<double, NX, NU, NC>;
 
     using TrajectoryType = Trajectory<IterStage, MAX_N>;
@@ -33,7 +33,7 @@ public:
     using ProbArray = typename ProblemDataType::StageArray;
     using LinArray = std::array<LinStage, MAX_N + 1>;
     using DirArray = std::array<DirStage, MAX_N + 1>;
-    using LinearSolverType = LinearSolver<NX, NU, NC, NP, MAX_N>;
+    using LinearSolverType = LinearSolver<NX, NU, NC, NP, MAX_N, detail::model_nc_gen_v<Model>>;
 
     virtual ~LineSearchStrategy() = default;
 
@@ -139,6 +139,7 @@ class MeritLineSearch : public LineSearchStrategy<Model, MAX_N> {
     using typename Base::LinStage;
     using typename Base::ProbArray;
     using typename Base::ProblemDataType;
+    using typename Base::ProbStage;
     using typename Base::TrajArray;
     using typename Base::TrajectoryType;
 
@@ -155,16 +156,11 @@ class MeritLineSearch : public LineSearchStrategy<Model, MAX_N> {
         return 0.0;
     }
 
-    double constraint_direction(const LinStage& lin, const DirStage& dir, int i) const
+    double constraint_direction(const LinStage& lin, const ProbStage& prob, const DirStage& dir,
+        int i, bool row_scaled, bool is_terminal) const
     {
-        double direction = dir.ds(i);
-        for (int j = 0; j < Model::NX; ++j) {
-            direction += lin.C(i, j) * dir.dx(j);
-        }
-        for (int j = 0; j < Model::NU; ++j) {
-            direction += lin.D(i, j) * dir.du(j);
-        }
-        return direction;
+        return dir.ds(i)
+            + detail::constraint_jacobian_step<Model>(lin, prob, dir, i, row_scaled, is_terminal);
     }
 
     double compute_merit_directional_derivative(const TrajArray& t, const ProbArray& prob_stages,
@@ -175,12 +171,14 @@ class MeritLineSearch : public LineSearchStrategy<Model, MAX_N> {
         constexpr int NC = Model::NC;
         constexpr int NX = Model::NX;
         constexpr int NU = Model::NU;
+        const bool row_scaled = detail::constraint_row_scaling_active(config);
 
         for (int k = 0; k <= N; ++k) {
             const auto& iter = t[k];
             const auto& prob = prob_stages[k];
             const auto& l = lin[k];
             const auto& step = dir[k];
+            const bool is_terminal = (k == N);
 
             for (int j = 0; j < NX; ++j) {
                 dphi += l.q(j) * step.dx(j);
@@ -196,7 +194,8 @@ class MeritLineSearch : public LineSearchStrategy<Model, MAX_N> {
                     dphi -= mu * step.ds(i) / iter.s(i);
                 }
 
-                const double g_dir = constraint_direction(l, step, i);
+                const double g_dir
+                    = constraint_direction(l, prob, step, i, row_scaled, is_terminal);
                 const double g_true = detail::true_constraint_value<Model>(iter, i);
 
                 if (detail::hard_constraint_row<Model>(i)) {
@@ -545,12 +544,14 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
         constexpr int NC = Model::NC;
         constexpr int NX = Model::NX;
         constexpr int NU = Model::NU;
+        const bool row_scaled = detail::constraint_row_scaling_active(config);
 
         for (int k = 0; k <= N; ++k) {
             const auto& iter = t[k];
             const auto& prob = prob_stages[k];
             const auto& l = lin[k];
             const auto& step = dir[k];
+            const bool is_terminal = (k == N);
 
             for (int j = 0; j < NX; ++j) {
                 dphi += l.q(j) * step.dx(j);
@@ -566,15 +567,9 @@ class FilterLineSearch : public LineSearchStrategy<Model, MAX_N> {
                     dphi -= mu * step.ds(i) / iter.s(i);
                 }
 
-                double g_dir = step.ds(i);
-                for (int j = 0; j < NX; ++j) {
-                    g_dir += l.C(i, j) * step.dx(j);
-                }
-                if (k < N) {
-                    for (int j = 0; j < NU; ++j) {
-                        g_dir += l.D(i, j) * step.du(j);
-                    }
-                }
+                const double g_dir = step.ds(i)
+                    + detail::constraint_jacobian_step<Model>(
+                        l, prob, step, i, row_scaled, is_terminal);
 
                 if (detail::hard_constraint_row<Model>(i)) {
                     continue;

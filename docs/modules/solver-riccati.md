@@ -57,6 +57,7 @@ unsupported backend reporting.
 ## Internal Contracts
 
 - CPU serial Riccati separates `O(N * NX^3)` matrix factorization (`solve`) from `O(N * NX^2)` vector-only back-solves (`solve_with_factors` for Mehrotra corrector and `solve_soc` for standard IPOPT Eq. 27 second-order correction), reusing cached active factors when valid for horizon `N`.
+- Single-variable box-bound rows (`BOX_STATE` / `BOX_CONTROL` in `constraint_row_meta`) execute `O(1)` diagonal/index updates without dense `C/D` storage or multiplications; dense `C/D` kernels compile out completely when `NC_GEN == 0`.
 - GPU backends must fail explicitly until implemented.
 - Barrier derivative formulas must use shared constraint semantics.
 - Linear-solve failure must return a structured result, not partially hidden

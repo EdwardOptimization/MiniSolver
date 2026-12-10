@@ -126,7 +126,7 @@ public:
 
     using IterStage = StageIterate<double, NX, NU, NC>;
     using ProbStage = StageProblemData<double, NC, NP>;
-    using LinStage = StageLinearization<double, NX, NU, NC>;
+    using LinStage = detail::ModelStageLinearization<double, Model>;
     using DirStage = StageDirection<double, NX, NU, NC>;
 
     using TrajectoryType = Trajectory<IterStage, MAX_N>;
@@ -1156,7 +1156,8 @@ private:
 
     detail::DualResidualResult compute_dual_infeasibility_(const TrajArray& traj) const
     {
-        return detail::evaluate_reduced_dual_residual(traj, linearization_, N);
+        return detail::evaluate_reduced_dual_residual<Model>(
+            traj, problem_.stages, linearization_, N, config);
     }
 
     void increase_regularization_after_failed_solve_(bool clamp_to_min)
@@ -1760,15 +1761,53 @@ private:
             }
 
             const double rho = 1000.0;
+            const bool row_scaled = detail::constraint_row_scaling_active(config);
             for (int k = 0; k <= N; ++k) {
                 const auto& iter = traj[k];
+                const auto& prob = problem_[k];
                 auto& l = linearization_[k];
+                const bool is_terminal = (k == N);
 
-                l.Q.noalias() += rho * l.C.transpose() * l.C;
-                l.R.noalias() += rho * l.D.transpose() * l.D;
-                l.H.noalias() += rho * l.D.transpose() * l.C;
-                l.q.noalias() += rho * l.C.transpose() * iter.g_val;
-                l.r.noalias() += rho * l.D.transpose() * iter.g_val;
+                if constexpr (detail::model_nc_box_v<Model> > 0) {
+                    for (int i = 0; i < NC; ++i) {
+                        const ConstraintRowMeta meta = detail::constraint_row_meta<Model>(i);
+                        if (meta.kind == ConstraintRowKind::BOX_STATE) {
+                            const double c = detail::effective_box_coeff(meta, i, prob, row_scaled);
+                            l.Q(meta.index, meta.index) += rho * (c * c);
+                            l.q(meta.index) += rho * c * iter.g_val(i);
+                        } else if (meta.kind == ConstraintRowKind::BOX_CONTROL) {
+                            if (!is_terminal) {
+                                const double c
+                                    = detail::effective_box_coeff(meta, i, prob, row_scaled);
+                                l.R(meta.index, meta.index) += rho * (c * c);
+                                l.r(meta.index) += rho * c * iter.g_val(i);
+                            }
+                        }
+                    }
+                } else {
+                    (void)prob;
+                    (void)row_scaled;
+                    (void)is_terminal;
+                }
+
+                if constexpr (LinStage::NC_GEN > 0) {
+                    MSVec<double, LinStage::NC_GEN> g_gen;
+                    if constexpr (detail::model_nc_box_v<Model> == 0) {
+                        g_gen = iter.g_val;
+                    } else {
+                        for (int i = 0; i < NC; ++i) {
+                            const ConstraintRowMeta meta = detail::constraint_row_meta<Model>(i);
+                            if (meta.kind == ConstraintRowKind::GENERAL) {
+                                g_gen(meta.index) = iter.g_val(i);
+                            }
+                        }
+                    }
+                    l.Q.noalias() += rho * l.C.transpose() * l.C;
+                    l.R.noalias() += rho * l.D.transpose() * l.D;
+                    l.H.noalias() += rho * l.D.transpose() * l.C;
+                    l.q.noalias() += rho * l.C.transpose() * g_gen;
+                    l.r.noalias() += rho * l.D.transpose() * g_gen;
+                }
             }
 
             const LinearSolveResult linear_result

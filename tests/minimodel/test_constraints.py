@@ -577,6 +577,106 @@ def test_generated_model_uses_automatic_constraint_row_scaling():
         )
 
 
+def test_box_bound_extraction_metadata_and_shrunk_jacobians():
+    # 1. Pure box-bound model (including parameter-dependent bounds and non-unit constant scale)
+    box_only = OptimalControlModel("BoxOnlyCodegenModel")
+    x0, x1 = box_only.state("x0", "x1")
+    u0 = box_only.control("u0")
+    x_max, u_min = box_only.parameter("x_max", "u_min")
+    box_only.subject_to(Dot(x0) == x1)
+    box_only.subject_to(Dot(x1) == u0)
+    box_only.subject_to(x0 <= x_max)
+    box_only.subject_to(x1 >= -2.0)
+    box_only.subject_to(2.5 * u0 <= 5.0)
+    box_only.subject_to(u0 >= u_min)
+    box_only.minimize(x0**2 + x1**2 + u0**2)
+
+    # 2. Mixed model (box + coupled linear + nonlinear + parameter-multiplied + stage-only)
+    mixed = OptimalControlModel("MixedBoxGeneralCodegenModel")
+    mx0, mx1 = mixed.state("mx0", "mx1")
+    mu0 = mixed.control("mu0")
+    p_gain = mixed.parameter("p_gain")
+    mixed.subject_to(Dot(mx0) == mx1)
+    mixed.subject_to(Dot(mx1) == mu0)
+    mixed.subject_to(mx0 <= 3.0)                              # row 0: BOX_STATE
+    mixed.subject_to(mx0 + mx1 <= 4.0)                        # row 1: GENERAL (gen 0)
+    mixed.subject_to(mu0 >= -1.5)                             # row 2: BOX_CONTROL
+    mixed.subject_to(p_gain * mu0 <= 2.0)                     # row 3: GENERAL (gen 1, non-const deriv)
+    mixed.subject_to(mx1 <= 2.0, include_terminal=False)      # row 4: GENERAL (gen 2, stage-only)
+    mixed.subject_to(mx0**2 + mx1**2 <= 9.0)                  # row 5: GENERAL (gen 3, nonlinear)
+    mixed.minimize(mx0**2 + mx1**2 + mu0**2)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        box_only.generate(tmpdir, integrator_type="EULER_EXPLICIT")
+        mixed.generate(tmpdir, integrator_type="EULER_EXPLICIT")
+
+        with open(f"{tmpdir}/boxonlycodegenmodel.h", "r", encoding="utf-8") as f:
+            box_text = f.read()
+        require(box_text, "static const int NC_BOX=4;")
+        require(box_text, "static const int NC_GEN=0;")
+        reject(box_text, "ms_lin.C")
+        reject(box_text, "ms_lin.D")
+
+        compile_and_run(
+            tmpdir,
+            "box_extraction_check.cpp",
+            "box_extraction_check",
+            """
+            #include "boxonlycodegenmodel.h"
+            #include "mixedboxgeneralcodegenmodel.h"
+            #include "minisolver/core/model_traits.h"
+            #include <cmath>
+
+            int main() {
+                using BoxModel = minisolver::BoxOnlyCodegenModel;
+                static_assert(BoxModel::NC == 4);
+                static_assert(BoxModel::NC_BOX == 4);
+                static_assert(BoxModel::NC_GEN == 0);
+                using BoxLin = minisolver::detail::ModelStageLinearization<double, BoxModel>;
+                static_assert(BoxLin::NC_GEN == 0);
+                static_assert(BoxLin::NC_BOX == 4);
+
+                using MixedModel = minisolver::MixedBoxGeneralCodegenModel;
+                static_assert(MixedModel::NC == 6);
+                static_assert(MixedModel::NC_BOX == 2);
+                static_assert(MixedModel::NC_GEN == 4);
+                static_assert(MixedModel::constraint_row_meta[0].kind
+                    == minisolver::ConstraintRowKind::BOX_STATE);
+                static_assert(MixedModel::constraint_row_meta[1].kind
+                    == minisolver::ConstraintRowKind::GENERAL);
+                static_assert(MixedModel::constraint_row_meta[1].index == 0);
+                static_assert(MixedModel::constraint_row_meta[2].kind
+                    == minisolver::ConstraintRowKind::BOX_CONTROL);
+                static_assert(MixedModel::constraint_row_meta[3].kind
+                    == minisolver::ConstraintRowKind::GENERAL);
+                static_assert(MixedModel::constraint_row_meta[3].index == 1);
+                static_assert(MixedModel::constraint_row_meta[4].kind
+                    == minisolver::ConstraintRowKind::GENERAL);
+                static_assert(MixedModel::constraint_row_meta[4].index == 2);
+                static_assert(MixedModel::constraint_row_meta[5].kind
+                    == minisolver::ConstraintRowKind::GENERAL);
+                static_assert(MixedModel::constraint_row_meta[5].index == 3);
+
+                minisolver::StageIterate<double, MixedModel::NX, MixedModel::NU, MixedModel::NC> iter;
+                minisolver::StageProblemData<double, MixedModel::NC, MixedModel::NP> prob;
+                minisolver::detail::ModelStageLinearization<double, MixedModel> lin;
+                iter.x(0) = 1.5;
+                iter.x(1) = -0.5;
+                iter.u(0) = 0.4;
+                prob.p(0) = 3.0;
+                MixedModel::eval_stage_linearization<double, 0>(iter, prob, lin);
+                if (std::abs(lin.C(0, 0) - 1.0) > 1e-12) return 1;
+                if (std::abs(lin.C(0, 1) - 1.0) > 1e-12) return 2;
+                if (std::abs(lin.D(1, 0) - 3.0) > 1e-12) return 3;
+                if (std::abs(lin.C(2, 1) - 1.0) > 1e-12) return 4;
+                if (std::abs(lin.C(3, 0) - 3.0) > 1e-12) return 5;
+                if (std::abs(lin.C(3, 1) + 1.0) > 1e-12) return 6;
+                return 0;
+            }
+            """,
+        )
+
+
 if __name__ == "__main__":
     test_quad_boundary_projection_codegen_uses_unique_temps()
     test_quad_boundary_projection_generates_soc_override()
@@ -591,3 +691,4 @@ if __name__ == "__main__":
     test_numeric_zero_mixed_soft_weight_keeps_same_row_structure()
     test_quad_constraint_domain_guards()
     test_generated_model_uses_automatic_constraint_row_scaling()
+    test_box_bound_extraction_metadata_and_shrunk_jacobians()

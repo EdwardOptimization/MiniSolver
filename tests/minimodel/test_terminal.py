@@ -27,7 +27,7 @@ def test_generated_terminal_stage_uses_x_only_projection():
                 using Model = minisolver::TerminalProjectionModel;
                 minisolver::StageIterate<double, Model::NX, Model::NU, Model::NC> iter;
                 minisolver::StageProblemData<double, Model::NC, Model::NP> prob;
-                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC> lin;
+                minisolver::StageLinearization<double, Model::NX, Model::NU, Model::NC, Model::NC_GEN> lin;
                 iter.set_zero();
                 prob.set_zero();
                 lin.set_zero();

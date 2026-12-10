@@ -6,11 +6,11 @@
 
 namespace minisolver {
 
-template <int NX, int NU, int NC, int NP, int MAX_N> class LinearSolver {
+template <int NX, int NU, int NC, int NP, int MAX_N, int NC_GEN = NC> class LinearSolver {
 public:
     using IterArray = std::array<StageIterate<double, NX, NU, NC>, MAX_N + 1>;
     using ProbArray = std::array<StageProblemData<double, NC, NP>, MAX_N + 1>;
-    using LinArray = std::array<StageLinearization<double, NX, NU, NC>, MAX_N + 1>;
+    using LinArray = std::array<StageLinearization<double, NX, NU, NC, NC_GEN>, MAX_N + 1>;
     using DirArray = std::array<StageDirection<double, NX, NU, NC>, MAX_N + 1>;
     using AffSlackDualArray = std::array<AffineSlackDual<double, NC>, MAX_N + 1>;
 

@@ -31,6 +31,7 @@ ownership, including clear vs full-overwrite rules.
 | `CODEGEN-023` | L1 and L2 soft weight updates may be emitted separately when that avoids redundant zero/reset work. | `covered` |
 | `CODEGEN-024` | Generated terminal packets must not rely on terminal control values unless explicitly projected. | `covered` |
 | `CODEGEN-025` | Generated fused Riccati packets must be guarded by integrator compatibility metadata. | `covered` |
+| `CODEGEN-026` | Single-variable constant-derivative stage inequalities with `include_terminal=True` are classified at codegen time into `ConstraintRowMeta` (`BOX_STATE` / `BOX_CONTROL`), shrinking `StageLinearization::C` and `D` to `NC_GEN` general rows while preserving `NC` user row indexing. | `covered` |
 
 ## Inputs And Outputs
 
@@ -57,6 +58,7 @@ ownership, including clear vs full-overwrite rules.
 | `CODEGEN-023` | `tests/minimodel/test_constraints.py::test_l1_only_soft_weight_update_does_not_clear_l2_packet`, `tests/minimodel/test_constraints.py::test_soft_constraint_parameter_weight_packet_updates_knot` | `covered` |
 | `CODEGEN-024` | `tests/minimodel/test_terminal.py::test_generated_terminal_stage_uses_x_only_projection` | `covered` |
 | `CODEGEN-025` | `tests/test_implicit_sparse_riccati.cpp`, `tests/minimodel/test_implicit_patterns.py` | `covered` |
+| `CODEGEN-026` | `tests/minimodel/test_constraints.py::test_box_bound_extraction_metadata_and_shrunk_jacobians`, `tests/test_riccati.cpp::RiccatiTest.ExtractedBoxBoundsMatchGenericDenseKernelBitIdentically` | `covered` |
 
 ## Open Gaps
 

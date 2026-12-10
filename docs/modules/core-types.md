@@ -36,7 +36,7 @@ per-knot state/matrix storage, phase result structs, and build-plan state.
 | `SolverInfo` | User diagnostics and tests | Final public solve summary. |
 | `ProblemData` / `StageProblemData` | Model evaluation, scaling, soft semantics | Single-copy parameters, time steps, soft weights, and scaling factors. |
 | `StageIterate` | Trajectory double buffering | Active/trial decision variables (`x, u, s, lam, soft_s`) and value packets (`f_resid, cost, g_val, g_true, g_unscaled`). |
-| `StageLinearization` | Model evaluation, Riccati, KKT residual | Single-copy outer-iteration derivatives (`A, B, C, D, Q, R, H, q, r`). |
+| `StageLinearization` | Model evaluation, Riccati, KKT residual | Single-copy outer-iteration derivatives (`A, B, Q, R, H, q, r`) plus shrunk `NC_GEN`-row general constraint Jacobians (`C, D`), paired with `ConstraintRowMeta` for `O(1)` box bounds. |
 | `StageDirection` / `AffineSlackDual` / `StageRiccatiWorkspace` | Riccati, Mehrotra, SOC, line search | Fixed-size direction and factorization buffers. |
 | `SolverContext` phase structs | Solver route | Internal phase state and result payloads. |
 | `SolverPlanInfo` | Solver component rebuild | Resolved config/build choices. |
