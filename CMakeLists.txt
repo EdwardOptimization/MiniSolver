@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.5) # Compatible with older systems
+cmake_minimum_required(VERSION 3.5...3.27) # Compatible with older systems and CMake 4.x
 project(MiniSolver LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -164,6 +164,9 @@ if(MINISOLVER_NEEDS_EIGEN)
             FetchContent_Declare(Eigen3 URL ${EIGEN_URL} DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 
             # Only download and extract, do not configure Eigen's CMakeLists.txt
+            if(POLICY CMP0169)
+                cmake_policy(SET CMP0169 OLD)
+            endif()
             FetchContent_GetProperties(Eigen3)
             if(NOT eigen3_POPULATED)
                 FetchContent_Populate(Eigen3)
